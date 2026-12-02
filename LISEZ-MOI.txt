@@ -1,13 +1,17 @@
 KAGE: REBIRTH — JEU COMPLET
-Archive mise à jour le 26/11/2026
+Archive mise à jour le 28/11/2026
 
 CONTENU
 - index.html : page du jeu
-- 13 modules JavaScript : main, game, world, story, ui, actor, audio, util, regions, secrets, cloud, config, npc-ai
+- 14 modules JavaScript : main, game, world, story, ui, actor, models3d, audio, util, regions, secrets, cloud, config, npc-ai
+- 19 modèles 3D animés à la racine : heros_*, maitre_*, type_*_modele3d_anime.glb (squelette de 19 os, 12 animations chacun)
+- data/characters.js : fiches des 19 personnages
+- assets/personnages : planches de dessin, assets/portraits : portraits
 - 11 pistes audio : kage-theme.mp3 + dojo-01.mp3 à dojo-10.mp3
 - firestore.rules : règles de la sauvegarde en ligne Firebase
 
 POINTS CLÉS DE CETTE VERSION
+- Les 19 personnages du jeu sont les modèles 3D fournis : Sora, Akira, Rei, Hana, les dix maîtres de dojo et les cinq types (Deshi, Rônin, Shonin, Sanzoku, Wasureru). Ils sont animés par leurs 12 clips (repos, marche, course, trois attaques, garde, touche, esquive, chute, victoire, révérence) choisis selon l'action en cours.
 - Dix vallées et dix dojos jouables : Sakura, Kage, Yama, Akai, Mizu, Hisui, Yuki, Raiden, Tsuki, Mugen.
 - Deux modes depuis l'accueil : « Mode histoire » (jour par jour, quêtes, duels, embuscades, cinématiques) et « Exploration libre » (les dix vallées ouvertes, sans obligation de quête).
 - Histoire en dix chapitres, quêtes secondaires, duels de maîtres, choix de combattant, équipement, boutiques, nage, météo et commandes secrètes.

@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KAGE — profils de mouvement</title>
+<style>
+  :root { --ink: #14100e; --paper: #e9e2d4; --gold: #b08a3e; --line: rgba(176,138,62,.35); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #14100e; color: var(--paper); font-family: Georgia, 'Times New Roman', serif; overflow: hidden; }
+  #stage { position: fixed; inset: 0; }
+  canvas { display: block; }
+  header { position: fixed; top: 0; left: 0; right: 0; padding: 14px 20px 10px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 18px;
+           background: linear-gradient(#14100e 30%, rgba(20,16,14,0)); pointer-events: none; z-index: 2; }
+  h1 { margin: 0; font-size: clamp(12px, 1.4vw, 20px); letter-spacing: .16em; font-weight: normal; white-space: nowrap; }
+  h1 b { color: var(--gold); font-weight: normal; }
+  #note { font-size: 12px; opacity: .62; max-width: 60ch; line-height: 1.5; }
+  #controls { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; flex-wrap: wrap; gap: 7px; justify-content: center;
+              background: rgba(20,16,14,.82); border: 1px solid var(--line); padding: 9px; border-radius: 4px; backdrop-filter: blur(6px); z-index: 3; max-width: 94vw; }
+  button, select { font: inherit; font-size: 12px; letter-spacing: .1em; color: var(--paper); background: transparent;
+           border: 1px solid rgba(233,226,212,.25); padding: 7px 13px; border-radius: 3px; cursor: pointer; }
+  button:hover, select:hover { border-color: var(--gold); color: #fff; }
+  button.on { background: var(--gold); color: #1a140e; border-color: var(--gold); }
+  select { background: #14100e; letter-spacing: .06em; }
+  #sheet { position: fixed; right: 16px; top: 58px; width: 268px; padding: 12px 14px; font-size: 11.5px; line-height: 1.55;
+           background: rgba(20,16,14,.72); border: 1px solid rgba(233,226,212,.14); border-radius: 4px; z-index: 2; backdrop-filter: blur(5px); }
+  #sheet h2 { margin: 0 0 2px; font-size: 13px; letter-spacing: .14em; font-weight: normal; color: var(--gold); }
+  #sheet .role { opacity: .55; margin-bottom: 8px; }
+  #sheet p { margin: 0 0 10px; opacity: .8; }
+  #sheet table { width: 100%; border-collapse: collapse; }
+  #sheet td { padding: 2px 0; vertical-align: top; }
+  #sheet td:first-child { opacity: .5; width: 42%; }
+  #sheet td:last-child { text-align: right; }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-left: 5px; vertical-align: -1px; border: 1px solid rgba(255,255,255,.25); }
+  @media (max-width: 900px) { #sheet { display: none; } }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<header>
+  <h1>KAGE <b>·</b> PROFILS DE MOUVEMENT</h1>
+  <div id="note"></div>
+</header>
+
+<div id="sheet"></div>
+<div id="err" style="position:fixed;left:0;right:0;top:0;z-index:9;padding:6px 10px;background:#5a1212;color:#fff;font:12px monospace;display:none"></div>
+<div id="controls">
+  <select id="who"></select>
+  <button data-mode="idle" class="on">IDLE</button>
+  <button data-mode="walk">MARCHE</button>
+  <button data-mode="run">COURSE</button>
+  <button data-mode="attack">ATTAQUE</button>
+  <button data-mode="dodge">ESQUIVE</button>
+  <button data-mode="hit">COUP REÇU</button>
+  <button data-mode="death">MORT</button>
+</div>
+
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<script>
+/* Affiche la moindre exception : une erreur dans la boucle la tuerait sans
+   rien montrer d'autre qu'une image figée. */
+addEventListener('error', (e) => {
+  const d = document.getElementById('err');
+  if (!d) return;
+  d.style.display = 'block';
+  d.textContent = e.message + '  @' + (e.filename || '').split('/').pop() + ':' + e.lineno;
+});
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { Actor, MOVES } from './actor.js';
+import { CHARACTERS, CHARACTER_IDS, lookOf } from './data/characters.js';
+import { profileNote } from './data/movementProfiles.js';
+
+/* ---------------------------------------------------------------- scène */
+const stage = document.getElementById('stage');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+stage.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#1d1814');
+scene.fog = new THREE.Fog('#1d1814', 18, 42);
+/* Environnement PBR : sans lui, les matériaux des GLB (armure, étoffe) sont
+   ternes et ne renvoient aucune lumière. */
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 90);
+/* La caméra suit le personnage à distance fixe : il reste cadré pendant qu'il
+   tourne, et le sol qui défile montre le déplacement. */
+const CAM = new THREE.Vector3(2.9, 1.9, 4.9);
+camera.position.copy(CAM);
+camera.lookAt(0, 1.02, 0);
+
+const ground = new THREE.Mesh(new THREE.CircleGeometry(14, 64), new THREE.MeshStandardMaterial({ color: '#2b2520', roughness: 0.94 }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+const grid = new THREE.GridHelper(22, 44, 0x3a322a, 0x322b24); grid.position.y = 0.002; scene.add(grid);
+
+scene.add(new THREE.HemisphereLight('#d8e0ee', '#3a2c20', 0.9));
+const key = new THREE.DirectionalLight('#ffe8c8', 3.1);
+key.position.set(5, 8, 6); key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024);
+key.shadow.camera.left = -9; key.shadow.camera.right = 9; key.shadow.camera.top = 9; key.shadow.camera.bottom = -9;
+scene.add(key);
+const rim = new THREE.DirectionalLight('#9ab8dd', 1.5); rim.position.set(-5, 4.5, -5); scene.add(rim);
+const fill = new THREE.DirectionalLight('#ffe0c0', 0.75); fill.position.set(2, 2, 9); scene.add(fill);
+
+/* -------------------------------------------------------- particules */
+const N = 420;
+const pg = new THREE.BufferGeometry();
+pg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 3), 3));
+pg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(N * 3), 3));
+const soft = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d'); const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.45, 'rgba(255,255,255,.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+})();
+const points = new THREE.Points(pg, new THREE.PointsMaterial({ size: 0.2, map: soft, vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+points.frustumCulled = false; scene.add(points);
+const parts = []; for (let i = 0; i < N; i++) parts.push({ life: 0, max: 1, p: new THREE.Vector3(), v: new THREE.Vector3(), c: new THREE.Color(), grav: 3, drag: 1 });
+let pcur = 0;
+function spawn(p, vx, vy, vz, col, life, size, grav = 3, drag = 0.94) {
+  const q = parts[pcur = (pcur + 1) % N];
+  q.life = q.max = life; q.p.copy(p); q.v.set(vx, vy, vz); q.c.set(col); q.grav = grav; q.drag = drag;
+}
+function updateParts(dt) {
+  const pa = pg.attributes.position.array, ca = pg.attributes.color.array;
+  for (let i = 0; i < N; i++) {
+    const q = parts[i];
+    if (q.life > 0) { q.life -= dt; q.v.y -= q.grav * dt; q.v.multiplyScalar(q.drag); q.p.addScaledVector(q.v, dt); }
+    const a = Math.max(0, q.life / q.max);
+    pa.set([q.p.x, q.p.y, q.p.z], i * 3);
+    ca.set([q.c.r * a, q.c.g * a, q.c.b * a], i * 3);
+  }
+  pg.attributes.position.needsUpdate = true; pg.attributes.color.needsUpdate = true;
+}
+
+/* ------------------------------------------------------------ traînée */
+const TN = 16;
+const tg = new THREE.BufferGeometry();
+tg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(TN * 2 * 3), 3));
+tg.setAttribute('alpha', new THREE.BufferAttribute(new Float32Array(TN * 2), 1));
+const ti = []; for (let i = 0; i < TN - 1; i++) { const a = i * 2; ti.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); } tg.setIndex(ti);
+const trailMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+  uniforms: { col: { value: new THREE.Color('#f4f1ea') }, gain: { value: 1 } },
+  vertexShader: 'attribute float alpha; varying float va; void main(){ va = alpha; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+  fragmentShader: 'uniform vec3 col; uniform float gain; varying float va; void main(){ gl_FragColor = vec4(col * va * gain, va); }',
+});
+const trail = new THREE.Mesh(tg, trailMat); trail.frustumCulled = false; scene.add(trail);
+const trailPts = [];
+
+/* --------------------------------------------------------- personnage */
+let actor = null, id = CHARACTER_IDS[0];
+const ST = { mode: 'idle', speed: 0, action: null, dashT: 0, dashDur: 0, dashV: 0, hurtT: 0, push: 0, dead: false, angle: 0, yaw: 0, lift: 0, blinked: false, hitDone: false };
+const clock = new THREE.Clock();
+
+function faceCamera() {
+  /* Décalage fixe de la caméra : l'orientation qui la regarde est constante. */
+  ST.yaw = Math.atan2(CAM.x, CAM.z);
+}
+
+function setChar(nid) {
+  id = nid;
+  if (actor) actor.dispose();
+  /* Le vrai modèle GLB du personnage : le corps procédural ne sert que de
+     solution d'attente, il ne doit jamais être ce qu'on regarde. */
+  actor = new Actor(scene, Object.assign({}, lookOf(nid), { profile: nid }));
+  if (actor.body) actor.body.visible = false;
+  actor.root.position.set(0, 0, 0);
+  ST.angle = 0;
+  ST.yaw = Math.atan2(CAM.x, CAM.z);
+  who.value = nid;
+  setMode('idle');
+  fillSheet(nid);
+}
+
+function setMode(m) {
+  const p = actor.mvo.p;
+  ST.mode = m; ST.action = null; ST.hurtT = 0; ST.dashT = 0; ST.push = 0; ST.dead = false; ST.lift = 0; ST.blinked = false; ST.hitDone = false;
+  actor.root.visible = true;
+  if (m === 'idle') ST.speed = 0;
+  else if (m === 'walk') ST.speed = p.locomotion.walk;
+  else if (m === 'run') ST.speed = p.locomotion.run;
+  else if (m === 'attack') { ST.speed = 0; faceCamera(); ST.action = { move: 'l2', t: 0 }; }
+  else if (m === 'dodge') { ST.speed = 0; faceCamera(); ST.dashDur = ST.dashT = 0.42 * p.dodge.time; ST.dashV = 6.5 * p.dodge.dist; }
+  else if (m === 'hit') { ST.speed = 0; ST.hurtT = 0.32; ST.push = 3.2 * p.hurt.recoil; }
+  else if (m === 'death') { ST.speed = 0; ST.dead = true; }
+  for (const b of document.querySelectorAll('[data-mode]')) b.classList.toggle('on', b.dataset.mode === m);
+}
+
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.05, clock.getDelta());
+  if (!actor) return;
+  const p = actor.mvo.p, P = actor.root.position;
+
+  /* --- allure : sur place, de trois quarts face à la caméra, pour comparer
+         les foulées sans que le personnage sorte du cadre --- */
+  if (ST.mode === 'walk' || ST.mode === 'run') ST.speed = p.locomotion[ST.mode];
+  else ST.speed = 0;
+
+  /* --- esquive : recul, bond ou disparition selon le style --- */
+  if (ST.dashT > 0) {
+    const d = p.dodge, pr = 1 - ST.dashT / ST.dashDur;
+    ST.dashT = Math.max(0, ST.dashT - dt);
+    const bx = -Math.sin(ST.yaw), bz = -Math.cos(ST.yaw);
+    if (d.style === 'blink') {
+      actor.root.visible = pr >= 0.35;
+      if (pr >= 0.35 && !ST.blinked) { ST.blinked = true; P.x += bx * 1.5 * d.dist; P.z += bz * 1.5 * d.dist; }
+    } else {
+      P.x += bx * ST.dashV * dt * (1 - pr * 0.6); P.z += bz * ST.dashV * dt * (1 - pr * 0.6);
+      if (d.style === 'bond') ST.lift = Math.sin(pr * Math.PI) * 0.5;
+      else if (d.style === 'vol') ST.lift = Math.sin(pr * Math.PI) * 0.22;
+    }
+  }
+
+  /* --- recul sur un coup reçu --- */
+  if (ST.hurtT > 0) ST.hurtT = Math.max(0, ST.hurtT - dt);
+  if (ST.push > 0) {
+    P.x -= Math.sin(ST.yaw) * ST.push * dt; P.z -= Math.cos(ST.yaw) * ST.push * dt;
+    ST.push = Math.max(0, ST.push - dt * 9);
+  }
+
+  /* --- attaque : avance d'une frappe --- */
+  if (ST.action) {
+    ST.action.t += dt;
+    if (ST.action.t >= MOVES[ST.action.move].dur) ST.action = null;
+  }
+
+  /* --- éloignement maximal --- */
+  const r = Math.hypot(P.x, P.z); if (r > 7) { P.x *= 7 / r; P.z *= 7 / r; }
+  P.y = ST.lift;
+  actor.root.rotation.y = ST.yaw;
+
+  /* --- animation : tout passe par la couche de profils --- */
+  actor.animate(dt, {
+    speed: ST.speed, stance: 'free', action: ST.action, dashT: ST.dashT,
+    hurtT: ST.hurtT, downT: ST.dead ? 1 : 0, dead: ST.dead,
+  });
+  const wind = new THREE.Vector3(Math.sin(performance.now() * 0.0007) * 0.9, 0.1, Math.cos(performance.now() * 0.0005) * 0.7);
+  actor.cloth(dt, wind);
+
+  /* --- poussière, brume et secousse à chaque appui --- */
+  if (actor.mvo.stepped) {
+    const a = actor.mvo.stepDust();
+    if (a > 0.02) {
+      const n = Math.round(2 + a * 6);
+      for (let i = 0; i < n; i++) spawn(new THREE.Vector3(P.x + (Math.random() - 0.5) * 0.4, 0.06, P.z + (Math.random() - 0.5) * 0.4),
+        (Math.random() - 0.5) * 0.8, 0.35 + Math.random() * 0.5, (Math.random() - 0.5) * 0.8, p.fx.dustColor, 0.55 + a * 0.3, 0.3, 1.2, 0.9);
+    }
+    shake(actor.mvo.stepShake() * 0.09);
+  }
+  if (p.fx.mist > 0) {
+    if (Math.random() < p.fx.mist * 0.55) spawn(new THREE.Vector3(P.x + (Math.random() - 0.5) * 0.7, 0.05, P.z + (Math.random() - 0.5) * 0.7),
+      (Math.random() - 0.5) * 0.35, 0.15 + Math.random() * 0.25, (Math.random() - 0.5) * 0.35, p.fx.mistColor, 1.1, 0.55, -0.1, 0.97);
+  }
+
+  /* --- étincelles et traînée pendant la frappe --- */
+  const mv = ST.action && MOVES[ST.action.move];
+  const inWindow = mv && ST.action.t > mv.dur * 0.18 && ST.action.t < mv.dur * 0.75;
+  if (inWindow && !ST.hitDone) {
+    ST.hitDone = true;
+    const hp = new THREE.Vector3(P.x, P.y + 1.25, P.z);
+    if (p.fx.sparks) for (let i = 0; i < p.fx.sparks; i++) spawn(hp, (Math.random() - 0.5) * 4, Math.random() * 2.5, (Math.random() - 0.5) * 4, p.fx.sparkColor, 0.35, 0.24, 5, 0.92);
+    shake(p.shake.hit * (mv.heavy ? 1.4 : 0.7) * 0.25);
+  }
+  updateTrail(dt, inWindow, mv, p);
+  updateParts(dt);
+
+  /* --- caméra : suit le personnage, avec la secousse du profil --- */
+  shakeT = Math.max(0, shakeT - dt * 6);
+  const s = shakeT * 0.14;
+  camera.position.set(P.x + CAM.x + (Math.random() - 0.5) * s, CAM.y + (Math.random() - 0.5) * s, P.z + CAM.z + (Math.random() - 0.5) * s);
+  camera.lookAt(P.x, P.y + 1.02, P.z);
+  renderer.render(scene, camera);
+}
+
+let shakeT = 0;
+function shake(a) { shakeT = Math.min(1.6, Math.max(shakeT, a * 8)); }
+
+/* La lame du personnage si elle existe, sinon l'axe de la main : la trace
+   reste juste pour les profils qui n'ont pas de sabre tenu. */
+const _a = new THREE.Vector3(), _b = new THREE.Vector3();
+function blade(out1, out2) {
+  /* Lame du modèle si elle existe (attachée à hand_R, invisible), sinon l'axe
+     de la main : la traînée reste juste sur tous les personnages. */
+  if (actor.sword) { actor.baseWorld(out1); actor.tipWorld(out2); return; }
+  const hand = (actor.bones && actor.bones.hand_R) || actor.j.hnR;
+  out1.copy(hand.localToWorld(_a.set(0, -0.12, 0)));
+  out2.copy(hand.localToWorld(_b.set(0, -0.78, 0)));
+}
+
+function updateTrail(dt, active, mv, p) {
+  if (active) { const a = new THREE.Vector3(), b = new THREE.Vector3(); blade(a, b); trailPts.unshift([a, b]); }
+  else if (trailPts.length) trailPts.pop();
+  if (trailPts.length > TN) trailPts.length = TN;
+  const pos = tg.attributes.position.array, al = tg.attributes.alpha.array;
+  for (let i = 0; i < TN; i++) {
+    const q = trailPts[Math.min(i, trailPts.length - 1)];
+    if (!q) { al[i * 2] = al[i * 2 + 1] = 0; continue; }
+    pos.set([q[0].x, q[0].y, q[0].z, q[1].x, q[1].y, q[1].z], i * 6);
+    const k = trailPts.length > 1 ? (1 - i / TN) * p.trail.alpha : 0;
+    al[i * 2] = k * 0.1; al[i * 2 + 1] = k;
+  }
+  trailMat.uniforms.col.value.set(p.trail.color);
+  trailMat.uniforms.gain.value = p.trail.width;
+  tg.attributes.position.needsUpdate = true; tg.attributes.alpha.needsUpdate = true;
+}
+
+/* ------------------------------------------------------------- interface */
+const who = document.getElementById('who');
+for (const cid of CHARACTER_IDS) {
+  const o = document.createElement('option'); o.value = cid; o.textContent = CHARACTERS[cid].name; who.appendChild(o);
+}
+who.addEventListener('change', () => setChar(who.value));
+for (const b of document.querySelectorAll('[data-mode]')) b.addEventListener('click', () => setMode(b.dataset.mode));
+
+function fillSheet(cid) {
+  const c = CHARACTERS[cid], p = actor.mvo.p;
+  document.getElementById('note').textContent = profileNote(cid);
+  const row = (k, v) => `<tr><td>${k}</td><td>${v}</td></tr>`;
+  document.getElementById('sheet').innerHTML = `
+    <h2>${c.name.toUpperCase()}</h2>
+    <div class="role">${c.role}</div>
+    <p>${profileNote(cid)}</p>
+    <table>
+      ${row('allure', `${p.locomotion.walk.toFixed(1)} / ${p.locomotion.run.toFixed(1)} m/s`)}
+      ${row('foulée', `×${p.gait.stride.toFixed(2)} · cadence ×${p.gait.cadence.toFixed(2)}`)}
+      ${row('appuis', `impact ${p.weight.impact.toFixed(2)} · inertie ${p.weight.inertia.toFixed(2)}`)}
+      ${row('posture', `dos ${(p.posture.lean * 57.3).toFixed(0)}° · bassin ${(p.posture.crouch * 100).toFixed(0)} cm`)}
+      ${row('souffle', `×${p.idle.breath.toFixed(2)} · amplitude ×${p.idle.depth.toFixed(2)}`)}
+      ${row('attaque', `antic. ×${p.attack.windup.toFixed(2)} · frappe ×${p.attack.strike.toFixed(2)} · récup. ×${p.attack.recover.toFixed(2)}`)}
+      ${row('esquive', `${p.dodge.style} · ${p.dodge.dist.toFixed(1)} m`)}
+      ${row('cou reçu', `recul ×${p.hurt.flinch.toFixed(2)}`)}
+      ${row('tissus', `foulard ${p.cloth.scarf.toFixed(1)} · cape ${p.cloth.cape.toFixed(1)} · manches ${p.cloth.sleeve.toFixed(1)}`)}
+      ${row('traînée', `<span class="swatch" style="background:${p.trail.color}"></span> ×${p.trail.width.toFixed(1)}`)}
+      ${row('secousses', `pas ${p.shake.step.toFixed(2)} · coup ${p.shake.hit.toFixed(2)}`)}
+      ${row('particules', `poussière ${p.fx.dust.toFixed(2)} · brume ${p.fx.mist.toFixed(2)} · étincelles ${p.fx.sparks}`)}
+    </table>`;
+}
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize); resize();
+
+window.KAGE_MOUVEMENTS = { get actor() { return actor; }, ST, setChar, setMode, scene, camera };
+setChar(id);
+frame();
+</script>
+</body>
+</html>

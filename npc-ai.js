@@ -1,10 +1,10 @@
 /* KAGE: REBIRTH — esprit local des habitants.
    Chaque PNJ possède sa personnalité, sa mémoire et ses réponses contextuelles.
    Aucune requête réseau, aucune clé : le jeu reste entièrement hors-ligne. */
-import { W } from './world.js';
-import { G } from './game.js';
-import { REGIONS, nearestRegion } from './regions.js';
-import { R, rr } from './util.js';
+import { W } from './world.js?v=20261221';
+import { G } from './game.js?v=20261221';
+import { REGIONS, nearestRegion } from './regions.js?v=20261221';
+import { R, rr } from './util.js?v=20261221';
 
 let MINDS = new WeakMap();
 const SAVED = new Map();
@@ -187,8 +187,11 @@ function topicsFor(npc, m) {
   }
   if (m.affinity >= 6 && !m.toldSecret && !chosen.some(x => x.t === 'Un secret ?')) chosen.splice(2, 0, { t: 'Un secret ?', say: 'Tu peux me confier un secret ?' });
   if (c.weather === 'pluie' || c.weather === 'brume') chosen.splice(1, 0, { t: 'On s\'abrite ?', say: 'On s\'abrite de la pluie ?' });
+  /* deux options d'aide concrète, toujours disponibles : un indice, puis un guide */
+  if (!chosen.some(x => x.t === 'Un indice ?')) chosen.splice(1, 0, { t: 'Un indice ?', say: 'Un indice pour avancer ?' });
+  if (!chosen.some(x => x.t === 'Emmène-moi')) chosen.splice(2, 0, { t: 'Emmène-moi', say: 'Emmène-moi sur le chemin.', guide: true });
   /* le départ reste toujours la dernière ligne, même quand les secrets et la météo s'ajoutent */
-  if (chosen.length > 6) chosen.length = 6;
+  if (chosen.length > 7) chosen.length = 7;
   chosen.push({ t: 'Au revoir', bye: true });
   return chosen;
 }
@@ -251,6 +254,20 @@ function questHint(ST, c) {
   const active = Object.keys(quests).find(k => !quests[k].done);
   if (!active) return "Le journal est vide. C'est parfois le plus dur : choisir soi-même son chemin.";
   return 'Ouvre ton journal. La prochaine étape y est écrite mieux que je ne saurais le dire.';
+}
+
+/* Un vrai indice de navigation, calculé sur la carte et l'état de la partie. */
+export function questPointer(npc, ST) {
+  const pl = G.pl ? G.pl.pos : npc.pos;
+  if (!ST || !ST.seals || Object.keys(ST.seals).length < 10) {
+    const reg = REGIONS.filter(r => r.built !== true && !(ST && ST.seals && ST.seals[r.id]))
+      .sort((a, b) => Math.hypot(a.x - pl.x, a.z - pl.z) - Math.hypot(b.x - pl.x, b.z - pl.z))[0];
+    if (reg) {
+      const d = Math.hypot(reg.x - pl.x, reg.z - pl.z);
+      return `Le ${reg.dojo} est ${distTxt(d)}, vers le ${dirTo(pl, reg)}. ${reg.master} y enseigne. Suis la route, puis les lanternes.`;
+    }
+  }
+  return `Les dix sceaux sont réunis. La pagode, à l'est, garde encore une porte que personne n'ouvre. Vas-y au soir, quand la brume monte.`;
 }
 
 const NAME_STOP = new Set(['maitre', 'maitresse', 'ancienne', 'villageois', 'villageoise', 'marchand', 'enfant', 'le', 'la', 'les', 'du', 'de', 'des', 'aubergiste', 'forgeron', 'moine']);
@@ -316,6 +333,7 @@ function replyText(npc, low, m, c, ST) {
   if (has(low, 'ou est', 'ou se trouve', 'trouver', 'aller voir')) { const n = namedNpcHint(low, npc); if (n) return n; const r = regionHint(low, npc, c); if (r) return r; }
   if (has(low, 'dojo', 'maitre', 'maitresse', 'ecole', 'entrainement')) return `Les dojos ne sont pas des auberges. On y entre pour apprendre, pas pour se vanter. ${c.seals > 0 ? `Tu as déjà ${c.seals} sceau${c.seals > 1 ? 'x' : ''}, il paraît.` : 'Va voir le maître quand tu seras prêt à écouter.'}`;
   if (has(low, 'kage', 'null', 'vide', 'rei', 'conspiration', 'serrure')) return `${m.opinion} ${m.affinity >= 5 ? 'Je ne dis pas ça devant tout le monde.' : 'Ce n\'est que mon avis.'}`;
+  if (has(low, 'indice', 'tuyau', 'par ou', 'guide moi', 'emmene moi', 'montre moi le chemin', 'conduis moi')) return questPointer(npc, ST);
   if (has(low, 'quete', 'mission', 'travail', 'aider', 'que faire', 'ou aller')) return hint;
   if (has(low, 'conseil', 'aide', 'comment', 'combat', 'sabre', 'lame', 'technique', 'parade', 'se battre')) {
     const tips = [
@@ -370,6 +388,64 @@ export function replyTo(npc, text, ST) {
       : has(low, 'merci', 'bravo', 'gentil') || m.affinity >= 8 ? 'joie' : 'neutre';
   SAVED.set(npc.uid, serializeMind(m));
   return { text: out, emo, choices: topicsFor(npc, m) };
+}
+
+/* ============================ AUTOMATISATION DES SCÈNES ============================ */
+/* Une scène n'est pas un menu : les deux personnages se répondent seuls,
+   avec la personnalité, l'humeur et la mémoire de l'habitant. Le joueur peut
+   accélérer, choisir une relance, demander un indice ou se laisser guider. */
+export function sceneFor(npc, ST, hint) {
+  const m = mindFor(npc), c = context(npc, ST);
+  const who = m.name;
+  const joie = m.affinity >= 6 ? 'joie' : 'neutre';
+  const lines = [
+    { who, text: greetingFor(npc, m, c), emo: 'neutre' },
+    { who, text: pick(m, [
+      `Tu arrives au moment où ${c.place} retient son souffle. ${weatherLine(c.weather, c, npc)}`,
+      `Je pensais justement à toi. Enfin, à quelqu'un qui aurait tes yeux et tes questions.`,
+      `Pose ce que tu portes et reste un instant. Ici, on ne mesure pas le temps comme ailleurs.`,
+    ]), emo: 'neutre' },
+    { who: 'Sora', text: pick(m, [
+      `Je cherche ma place dans cette vallée. Et peut-être une réponse.`,
+      `On m'a dit que le KAGE TRIAL était une serrure. Je veux comprendre ce qu'elle ouvre.`,
+      `Parle-moi vrai. Qu'est-ce qui se cache derrière les dix dojos ?`,
+    ]), emo: 'neutre' },
+    { who, text: hint || pick(m, [
+      `Ce que je sais, c'est ceci : ${m.opinion.charAt(0).toLowerCase() + m.opinion.slice(1)}`,
+      `Il y a des choses qu'on ne dit qu'à ceux qui s'arrêtent. ${m.secret}`,
+      `Je ne suis pas un maître. Mais je sais reconnaître un chemin quand il passe devant moi.`,
+    ]), emo: joie },
+    { who, text: pick(m, [
+      `Si tu veux, je marche avec toi un moment. Les jambes savent parfois ce que la tête ignore.`,
+      `Le chemin est plus court quand on ne le fait pas seul. Dis-moi où tu vas, je t'y conduis.`,
+      `Reste encore un peu. Les mots rares valent mieux que les pas pressés.`,
+    ]), emo: 'neutre' },
+  ];
+  if (m.role === 'enfant') lines[1].text = `Tu veux voir un secret ? Mochi dort derrière le puits, mais ne le dis à personne.`;
+  if (m.role === 'maître') lines[3].text = hint || `Écoute tes pieds avant d'écouter ta lame. Le reste vient avec le temps.`;
+  m.conversations++;
+  return { lines, choices: topicsFor(npc, m) };
+}
+
+/* Deux habitants qui se parlent : le village vit sans attendre le joueur. */
+export function chatter(a, b, ST) {
+  const ma = mindFor(a), mb = mindFor(b);
+  const i = Math.floor(R() * 3);
+  const A = [
+    `Tu as vu passer le voyageur ? Il marche comme quelqu'un qui cherche une porte.`,
+    `La rivière est plus haute que la semaine dernière. Les roseaux ont bougé.`,
+    `On dit que les lanternes du sanctuaire se sont rallumées. Ça faisait trois hivers.`,
+  ];
+  const B = [
+    `Il est passé chez moi hier. Il écoutait plus qu'il ne parlait. C'est bon signe.`,
+    `Ma grand-mère disait que l'eau qui monte emporte les vieilles disputes.`,
+    `${ma.name} dit que le maître du dojo l'attend. Moi, je dis qu'il attend surtout quelqu'un qui revienne.`,
+  ];
+  return [
+    { who: ma.name, text: A[i], emo: 'neutre' },
+    { who: mb.name, text: B[i], emo: 'neutre' },
+    { who: ma.name, text: `Tais-toi, voilà quelqu'un. ${weatherLine(W.weather.kind, context(a, ST), a)}`, emo: 'surprise' },
+  ];
 }
 
 export function exportMinds() {

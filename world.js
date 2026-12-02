@@ -2,8 +2,8 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { R, rr, mulberry32, clamp, lerp, smooth, fbm, N1, N2, N3, polyDist, T, normalTex, Batcher, boxUV, angDiff } from './util.js';
-import { REGIONS, MAP_SIZE, regionOf, nearestRegion } from './regions.js';
+import { R, rr, mulberry32, clamp, lerp, smooth, fbm, N1, N2, N3, polyDist, T, normalTex, Batcher, boxUV, angDiff } from './util.js?v=20261221';
+import { REGIONS, MAP_SIZE, regionOf, nearestRegion } from './regions.js?v=20261221';
 
 export const W = {
   colliders: [], walkables: [], ladders: [], interact: [], pois: [], doors: [], lights: [],   nav: {},
@@ -12,6 +12,9 @@ export const W = {
   weather: { kind: 'clair', target: 'clair', rain: 0, fog: 0, cloud: 0.25, snow: 0, t: 0, next: 180, blend: 1, storm: 0 }, uTime: { value: 0 }, uWind: { value: 1 },
 };
 export const MAP = { size: MAP_SIZE };
+/* toNonIndexed() sur une géométrie déjà non indexée renvoie un clone inutile et
+   écrit un avertissement : une seule porte d'entrée pour les deux cas. */
+const flat = (g) => (g.index ? g.toNonIndexed() : g.clone());
 /* collision circulaire (troncs, rochers, poteaux) indexée par cellules */
 export function addCircle(x, z, r, y0 = -1e9, y1 = 1e9) {
   const c = { x, z, r, y0, y1 }; W.circles.push(c);
@@ -158,7 +161,9 @@ function mats() {
     plaster: new THREE.MeshStandardMaterial({ map: T.plaster(), roughness: 0.92 }),
     wood: new THREE.MeshStandardMaterial({ map: wood, roughness: 0.78 }),
     dwood: new THREE.MeshStandardMaterial({ map: dwood, roughness: 0.7 }),
-    roof: new THREE.MeshStandardMaterial({ map: T.roof(), normalMap: normalTex('roofN', T.roofH(), 2.5), roughness: 0.55, metalness: 0.15, side: THREE.DoubleSide }),
+    /* Sans carte de normales : celle générée depuis la hauteur des tuiles
+       donnait des normales invalides et le toit du dojo restait noir. */
+    roof: new THREE.MeshStandardMaterial({ map: T.roof(), roughness: 0.72, metalness: 0.04, side: THREE.DoubleSide }),
     stone: new THREE.MeshStandardMaterial({ map: T.stone(), roughness: 0.9 }),
     paving: new THREE.MeshStandardMaterial({ map: T.paving(), roughness: 0.88 }),
     floor: new THREE.MeshStandardMaterial({ map: T.floor(), roughness: 0.5, metalness: 0.0, envMapIntensity: 0.45 }),
@@ -286,8 +291,15 @@ function addGableEnds(kit, w, rise, y, z, mat = M.plaster) {
   }
 }
 function lanternGeo() {
-  const pts = []; for (let i = 0; i <= 10; i++) { const t = i / 10; pts.push(new THREE.Vector2(0.06 + Math.sin(t * Math.PI) * 0.24, t * 0.62)); }
-  return new THREE.LatheGeometry(pts, 12);
+  /* Lanterne de papier : le profil ondule légèrement pour marquer les côtes de
+     bambou, et vingt segments donnent un galbe rond au lieu d'un ballon facetté. */
+  const pts = [];
+  for (let i = 0; i <= 24; i++) {
+    const t = i / 24;
+    const rib = 1 + Math.cos(t * Math.PI * 7) * 0.035;
+    pts.push(new THREE.Vector2((0.055 + Math.sin(t * Math.PI) * 0.235) * rib, t * 0.62));
+  }
+  return new THREE.LatheGeometry(pts, 20);
 }
 
 /* ---------- maisons ---------- */
@@ -442,7 +454,7 @@ function treeTemplate(seed, kind) {
   const root = new THREE.CylinderGeometry(0.48, 0.74, 0.62, 9, 1, false);
   root.translate(0, 0.28, 0); trunk.push(root);
   br(new THREE.Vector3(0, 0, 0), new THREE.Vector3(rnd() * 0.2 - 0.1, 1, rnd() * 0.2 - 0.1).normalize(), kind === 'sakura' ? 2.4 : 2.8, 0.32, 4);
-  return { trunk: mergeGeometries(trunk.map(g => g.toNonIndexed())), leaf: mergeGeometries(leaf.map(g => g.toNonIndexed())) };
+  return { trunk: mergeGeometries(trunk.map(flat)), leaf: mergeGeometries(leaf.map(flat)) };
 }
 function windify(mat, amp = 0.08, from = 1.5) {
   mat.onBeforeCompile = (sh) => {
@@ -528,7 +540,23 @@ export async function buildWorld(scene, renderer, Q, progress) {
     col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
   }
   tg.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  M.terrain.map.repeat.set(S / 3, S / 3);
+  M.terrain.map.repeat.set(S / 8, S / 8);
+  /* Le grain du sol est un bruit très fin, répété des centaines de fois.
+     Au-delà de quelques mètres il ne peut plus être échantillonné et se lit
+     comme de larges bandes verticales (moiré). On l'efface avec la distance :
+     le détail reste sous les pieds, le lointain garde la seule couleur du
+     relief — sans changer la luminosité moyenne du sol. */
+  M.terrain.onBeforeCompile = (sh) => {
+    sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `
+      #ifdef USE_MAP
+        vec4 sampledDiffuseColor = texture2D( map, vMapUv );
+        float gd = length( vViewPosition );
+        float gk = 1.0 - smoothstep( 5.0, 24.0, gd );
+        sampledDiffuseColor.rgb = mix( vec3( 0.5 ), sampledDiffuseColor.rgb, mix( 0.15, 1.0, gk ) );
+        diffuseColor *= sampledDiffuseColor;
+      #endif`);
+  };
+  M.terrain.customProgramCacheKey = () => 'ground-detail-fade';
   const terrain = new THREE.Mesh(tg, M.terrain); terrain.receiveShadow = true; scene.add(terrain); W.terrain = terrain;
 
   /* --- montagnes lointaines --- */
@@ -710,7 +738,9 @@ export async function buildWorld(scene, renderer, Q, progress) {
     }
   }
   /* lanternes suspendues au-dessus de la grand-rue */
-  for (let z = -42; z <= 26; z += 8) { W.hang.push([-3.6, z, 3.4], [3.6, z, 3.4]); }
+  /* Hauteur prise sur le sol réel : les lanternes et leurs câbles restaient
+     à une altitude fixe, donc suspendus dans le vide au-dessus des pentes. */
+  for (let z = -42; z <= 26; z += 8) { W.hang.push([-3.6, z, terrainH(-3.6, z) + 3.2], [3.6, z, terrainH(3.6, z) + 3.2]); }
 
   /* tour de guet, on y grimpe par l'échelle */
   {
@@ -922,7 +952,7 @@ export async function buildWorld(scene, renderer, Q, progress) {
     const stalk = new THREE.CylinderGeometry(0.07, 0.09, 10, 6, 10); stalk.translate(0, 5, 0);
     const P2 = stalk.attributes.position; for (let i = 0; i < P2.count; i++) { const y = P2.getY(i); if (Math.abs((y % 1.1) - 0.05) < 0.08) { P2.setX(i, P2.getX(i) * 1.35); P2.setZ(i, P2.getZ(i) * 1.35); } }
     stalk.computeVertexNormals();
-    const lv = []; for (let k = 0; k < 7; k++) { const g = new THREE.PlaneGeometry(1.8, 1.2); g.rotateY(k * 0.9); g.rotateX(rr(-0.4, 0.4)); g.translate(rr(-0.5, 0.5), 7.5 + k * 0.45, rr(-0.5, 0.5)); lv.push(g.toNonIndexed()); }
+    const lv = []; for (let k = 0; k < 7; k++) { const g = new THREE.PlaneGeometry(1.8, 1.2); g.rotateY(k * 0.9); g.rotateX(rr(-0.4, 0.4)); g.translate(rr(-0.5, 0.5), 7.5 + k * 0.45, rr(-0.5, 0.5)); lv.push(flat(g)); }
     const leaves = mergeGeometries(lv); const bl = [];
     for (let i = 0; i < 520; i++) { const x = rr(-125, -58), z = rr(-78, -48); if (freeSpot(x, z, 1) && Math.hypot(x, z) < 150) { const y = plantY(x, z, 0.35), sc = rr(0.8, 1.2); bl.push({ x, y, z, s: sc, sy: rr(0.8, 1.25), ry: R() * 6, tx: rr(-0.06, 0.06), tz: rr(-0.06, 0.06) }); addCircle(x, z, 0.34, y - 0.2, y + 10.4 * sc); } }
     scatterInstanced(scene, stalk, M.bamboo, bl); scatterInstanced(scene, leaves, M.bambooLeaf, bl);
@@ -934,7 +964,7 @@ export async function buildWorld(scene, renderer, Q, progress) {
     for (let k = 0; k < 4; k++) { const g = new THREE.ConeGeometry(2.3 - k * 0.45, 3.4, 7, 1); const p = g.attributes.position;
       for (let i = 0; i < p.count; i++) { const n = 1 + (Math.sin(i * 12.9898) * 0.5) * 0.18; p.setX(i, p.getX(i) * n); p.setZ(i, p.getZ(i) * n); }
       g.translate(0, 3 + k * 2.2, 0); parts.push(g); }
-    const trunkG = parts[0], crown = mergeGeometries(parts.slice(1).map(g => { const ng = g.toNonIndexed(); ng.computeVertexNormals(); return ng; }));
+    const trunkG = parts[0], crown = mergeGeometries(parts.slice(1).map(g => { const ng = flat(g); ng.computeVertexNormals(); return ng; }));
     const pl = [];
     const want = Q.trees;
     for (let i = 0; i < want * 6 && pl.length < want; i++) {
@@ -1380,40 +1410,45 @@ function buildUnderstory(scene, Q) {
     const p = g.attributes.position;
     for (let i = 0; i < p.count; i++) { const y = p.getY(i); p.setX(i, p.getX(i) * (1 - Math.max(0, y) * 0.38)); }
     g.rotateX(-0.85); g.rotateY(k * 0.79 + rr(-0.12, 0.12)); g.translate(rr(-0.14, 0.14), 0.36, rr(-0.14, 0.14));
-    fernParts.push(g.toNonIndexed());
+    fernParts.push(flat(g));
   }
   const fernGeo = mergeGeometries(fernParts);
-  const fernMat = new THREE.MeshStandardMaterial({ map: M.foliage.map, alphaTest: 0.4, side: THREE.DoubleSide, roughness: 0.9, color: '#6d8a54' });
+  /* La couleur du matériau ET la couleur par instance se multipliaient :
+     deux verts sombres empilés donnaient des touffes noires, lues comme des
+     échardes plantées dans l'herbe. Le matériau reste blanc, la teinte vient
+     de l'instance, et une très légère émission garde la feuille lisible à
+     l'ombre comme au petit matin. */
+  const fernMat = new THREE.MeshStandardMaterial({ map: M.foliage.map, alphaTest: 0.26, side: THREE.DoubleSide, roughness: 0.88, color: '#ffffff', emissive: new THREE.Color('#20300f'), emissiveIntensity: 0.22 });
   windify(fernMat, 0.1, 0);
   const ferns = [];
   for (let i = 0; i < Q.grass / 9 && ferns.length < Q.grass / 12; i++) {
     const x = rr(-125, 125), z = rr(-118, 120);
     if (Math.hypot(x, z) > 135 || roadDist(x, z) < 1 || polyDist(RIVER, x, z).d < 7.2 || !freeSpot(x, z, 0.8)) continue;
-    ferns.push({ x, y: plantY(x, z, 0.3), z, s: rr(0.7, 1.35), ry: R() * 6.28, c: ['#6d8a54', '#5c7a46', '#7d9a62'][Math.floor(R() * 3)] });
+    ferns.push({ x, y: plantY(x, z, 0.3), z, s: rr(0.7, 1.35), ry: R() * 6.28, c: ['#86a866', '#75985a', '#96b878'][Math.floor(R() * 3)] });
   }
-  scatterInstanced(scene, fernGeo, fernMat, ferns, { cast: false, color: '#6d8a54', chunk: 110, maxDist: 90 });
+  scatterInstanced(scene, fernGeo, fernMat, ferns, { cast: false, color: '#86a866', chunk: 110, maxDist: 90 });
   /* buissons : volumineux, mais traversables quand ils sont petits */
   const bushParts = [];
-  for (let k = 0; k < 3; k++) { const g = new THREE.IcosahedronGeometry(0.5, 1); g.translate((k - 1) * 0.3, 0.32 + (k === 1 ? 0.2 : 0), rr(-0.22, 0.22)); bushParts.push(g.toNonIndexed()); }
+  for (let k = 0; k < 3; k++) { const g = new THREE.IcosahedronGeometry(0.5, 1); g.translate((k - 1) * 0.3, 0.32 + (k === 1 ? 0.2 : 0), rr(-0.22, 0.22)); bushParts.push(flat(g)); }
   const bushGeo = mergeGeometries(bushParts); bushGeo.computeVertexNormals();
-  const bushMat = new THREE.MeshStandardMaterial({ color: '#415b35', roughness: 0.94, flatShading: true });
+  const bushMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9, emissive: new THREE.Color('#1b2a12'), emissiveIntensity: 0.28 });
   const bushes = [];
   for (let i = 0; i < 520; i++) {
     const x = rr(-180, 180), z = rr(-170, 170);
     if (Math.hypot(x, z) > 200 || roadDist(x, z) < 1.2 || polyDist(RIVER, x, z).d < 7.5 || !freeSpot(x, z, 1.2)) continue;
-    const sc = rr(0.7, 1.7), by = plantY(x, z, 0.5);
-    bushes.push({ x, y: by, z, s: sc, sy: rr(0.75, 1.15), ry: R() * 6.28, c: ['#415b35', '#4d6a3d', '#38502e'][Math.floor(R() * 3)] });
-    if (sc > 1.3) addCircle(x, z, sc * 0.42, by - 0.2, by + 2.6 * sc);
+    const sc = rr(0.55, 1.3), by = plantY(x, z, 0.5);
+    bushes.push({ x, y: by, z, s: sc, sy: rr(0.7, 1.05), ry: R() * 6.28, c: ['#6d9152', '#7fa363', '#5c7d45'][Math.floor(R() * 3)] });
+    if (sc > 1.05) addCircle(x, z, sc * 0.42, by - 0.2, by + 2.2 * sc);
   }
-  scatterInstanced(scene, bushGeo, bushMat, bushes, { cast: true, color: '#415b35', chunk: 140, maxDist: 130 });
+  scatterInstanced(scene, bushGeo, bushMat, bushes, { cast: true, color: '#6d9152', chunk: 140, maxDist: 130 });
   /* roseaux le long de l'eau */
   const reedParts = [];
   for (let k = 0; k < 7; k++) {
     const h = rr(0.8, 1.55); const g = new THREE.CylinderGeometry(0.012, 0.023, h, 4, 1);
-    g.translate(0, h / 2, 0); g.rotateZ(rr(-0.22, 0.22)); g.rotateY(k * 0.9); g.translate(rr(-0.22, 0.22), 0, rr(-0.22, 0.22)); reedParts.push(g.toNonIndexed());
+    g.translate(0, h / 2, 0); g.rotateZ(rr(-0.22, 0.22)); g.rotateY(k * 0.9); g.translate(rr(-0.22, 0.22), 0, rr(-0.22, 0.22)); reedParts.push(flat(g));
   }
   const reedGeo = mergeGeometries(reedParts);
-  const reedMat = new THREE.MeshStandardMaterial({ color: '#6f7d45', roughness: 0.86 });
+  const reedMat = new THREE.MeshStandardMaterial({ color: '#93a465', roughness: 0.84, emissive: new THREE.Color('#26301a'), emissiveIntensity: 0.18 });
   const reeds = [];
   for (let i = 0; i < 520; i++) {
     const k = Math.floor(R() * (RIVER.length - 1)), t = R();
@@ -1440,7 +1475,7 @@ function buildUnderstory(scene, Q) {
   }
   scatterInstanced(scene, petalGeo, petalMat, fallen, { cast: false, color: '#f2cbd5', chunk: 90, maxDist: 85 });
   const leafGeo = new THREE.CircleGeometry(0.11, 5).rotateX(-Math.PI / 2);
-  const leafMat = new THREE.MeshStandardMaterial({ map: T.maple(), transparent: true, alphaTest: 0.35, side: THREE.DoubleSide, roughness: 0.9, depthWrite: false });
+  const leafMat = new THREE.MeshStandardMaterial({ map: T.maple(), alphaTest: 0.28, side: THREE.DoubleSide, roughness: 0.88, depthWrite: false });
   const fallenLeaves = [];
   for (let i = 0; i < 420; i++) {
     const x = rr(-115, -55), z = rr(-68, 2);
@@ -1485,13 +1520,13 @@ function buildRegionVegetation(scene) {
     }
     if (pine.length) {
       const parts = [new THREE.ConeGeometry(2.0, 3.4, 7), new THREE.ConeGeometry(1.55, 3.0, 7), new THREE.ConeGeometry(1.1, 2.6, 7)];
-      const crown = mergeGeometries(parts.map((g, i) => { g.translate(0, 2.4 + i * 1.8, 0); return g.toNonIndexed(); }));
+      const crown = mergeGeometries(parts.map((g, i) => { g.translate(0, 2.4 + i * 1.8, 0); return flat(g); }));
       scatterInstanced(scene, crown, snowy ? M.snow : M.pine, pine, { color: '#ffffff', chunk: 220, maxDist: 250 });
       scatterInstanced(scene, new THREE.CylinderGeometry(0.2, 0.3, 3, 6).translate(0, 1.5, 0), M.bark, pine, { chunk: 220, maxDist: 250 });
     }
     if (bamboo.length) {
       const stalk = new THREE.CylinderGeometry(0.07, 0.09, 9, 6); stalk.translate(0, 4.5, 0);
-      const bg = []; for (let k = 0; k < 5; k++) { const g = new THREE.PlaneGeometry(1.6, 1.0); g.rotateY(k * 1.2); g.translate(0, 6.8 + k * 0.4, 0); bg.push(g.toNonIndexed()); }
+      const bg = []; for (let k = 0; k < 5; k++) { const g = new THREE.PlaneGeometry(1.6, 1.0); g.rotateY(k * 1.2); g.translate(0, 6.8 + k * 0.4, 0); bg.push(flat(g)); }
       const leaves = mergeGeometries(bg);
       scatterInstanced(scene, stalk, M.bamboo, bamboo, { chunk: 220, maxDist: 240 });
       scatterInstanced(scene, leaves, snowy ? M.snow : M.bambooLeaf, bamboo, { color: '#ffffff', chunk: 220, maxDist: 240 });
@@ -1517,10 +1552,19 @@ function buildSky(scene, renderer, Q) {
   const hemi = new THREE.HemisphereLight('#bcd2e8', '#4a4030', 0.7); scene.add(hemi); W.hemi = hemi;
   /* contre-jour froid : détache les silhouettes du fond sans éclairer toute la scène */
   const rim = new THREE.DirectionalLight('#a9c9ee', 0.35); rim.castShadow = false; scene.add(rim); scene.add(rim.target); W.rim = rim;
-  scene.fog = new THREE.FogExp2('#c9cfd6', 0.0026);
+  scene.fog = new THREE.FogExp2('#c9d2da', 0.0018);
   /* étoiles et lune */
   const sp = []; for (let i = 0; i < 1600; i++) { const a = R() * 6.28, b = Math.acos(rr(0.05, 1)); sp.push(Math.cos(a) * Math.sin(b) * 1800, Math.cos(b) * 1800, Math.sin(a) * Math.sin(b) * 1800); }
-  const stars = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(sp, 3)), new THREE.PointsMaterial({ color: '#dfe6ff', size: 2.2, sizeAttenuation: false, transparent: true, opacity: 0, fog: false, depthWrite: false }));
+  /* Étoiles rondes : sans texture, un point non atténué est un carré blanc
+     de deux pixels, très visible sur un ciel noir. */
+  const starTex = (() => {
+    const c = document.createElement('canvas'); c.width = c.height = 32; const x = c.getContext('2d');
+    const gr = x.createRadialGradient(16, 16, 0, 16, 16, 16);
+    gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.35, 'rgba(255,255,255,0.85)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    x.fillStyle = gr; x.fillRect(0, 0, 32, 32);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+  })();
+  const stars = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(sp, 3)), new THREE.PointsMaterial({ color: '#dfe6ff', size: 3.4, sizeAttenuation: false, map: starTex, alphaTest: 0.02, transparent: true, opacity: 0, fog: false, depthWrite: false }));
   scene.add(stars); W.stars = stars;
   const moon = new THREE.Mesh(new THREE.SphereGeometry(30, 24, 16), new THREE.MeshBasicMaterial({ color: '#f2efe6', fog: false, transparent: true, opacity: 0 })); scene.add(moon); W.moon = moon;
   /* couche de nuages */
@@ -1637,6 +1681,12 @@ export function updateWorld(dt, camPos, scene, renderer, target, Q, inDojo) {
   W.wind = 0.7 + wt.cloud * 0.6 + wt.rain * 0.8 + wt.storm * 0.9 + Math.sin(W.uTime.value * 0.07) * 0.25; W.uWind.value = W.wind;
 
   const t = W.time, sd = sunDir(t), day = smooth(-0.12, 0.25, sd.y), night = 1 - day;
+  /* exposé pour la lumière ambiante (carte d'environnement jour/nuit) */
+  W.day = day;
+  /* Sous l'horizon, le shader de ciel (modèle de Preetham) produit une bande
+     laiteuse au lieu d'un ciel noir : on le masque et on laisse les étoiles,
+     la lune et les nuages assombris composer la nuit. */
+  if (W.sky) W.sky.visible = day > 0.06;
   const isSun = sd.y > -0.05;
   const L = isSun ? sd : _v.set(-sd.x, -sd.y, -sd.z);
   W.sun.position.copy(target).addScaledVector(L, 120); W.sun.target.position.copy(target);
@@ -1645,9 +1695,14 @@ export function updateWorld(dt, camPos, scene, renderer, target, Q, inDojo) {
   W.sun.color.setRGB(1, lerp(0.95, 0.62, warm), lerp(0.88, 0.42, warm));
   if (!isSun) W.sun.color.setRGB(0.55, 0.65, 0.95);
   const dim = 1 - wt.cloud * 0.55 - wt.rain * 0.25;
-  W.sun.intensity = isSun ? lerp(0.26, 1.35, smooth(0, 0.35, sd.y)) * dim : 0.22 * (1 - wt.cloud * 0.6);
-  W.hemi.intensity = lerp(0.1, 0.32, day) * (1 - wt.rain * 0.2) + wt.cloud * 0.13 * day;
-  W.rim.intensity = lerp(0.06, 0.38, day) * (1 - wt.rain * 0.25); W.rim.color.set(isSun ? '#a9c9ee' : '#879fc8');
+  W.sun.intensity = isSun ? lerp(0.26, 1.35, smooth(0, 0.35, sd.y)) * dim : 0.34 * (1 - wt.cloud * 0.6);
+  /* Une nuit éclairée par la lune : sans ce minimum, le village devenait une
+     silhouette noire où même les lanternes ne se lisaient plus. */
+  /* Lumière de ciel plus généreuse : les faces à l'ombre (toit du dojo vu du
+     sud quand le soleil passe au nord) viraient au noir au lieu de rester
+     gris-bleu. */
+  W.hemi.intensity = lerp(0.33, 0.46, day) * (1 - wt.rain * 0.2) + wt.cloud * 0.13 * day;
+  W.rim.intensity = lerp(0.08, 0.55, day) * (1 - wt.rain * 0.25); W.rim.color.set(isSun ? '#b6cde8' : '#879fc8');
   W.hemi.color.copy(fogAt(t)).lerp(_c2.set('#9fb8d4'), 0.4 * day);
   const u = W.sky.material.uniforms; u.sunPosition.value.copy(sd).multiplyScalar(1000);
   u.turbidity.value = 4 + wt.cloud * 6 + wt.rain * 6; u.rayleigh.value = lerp(0.6, 1.8, day) * (1 - wt.rain * 0.5);
@@ -1657,10 +1712,13 @@ export function updateWorld(dt, camPos, scene, renderer, target, Q, inDojo) {
   else { scene.fog.color.copy(fc); scene.fog.density = (0.0016 + wt.fog * 0.006 + wt.rain * 0.0032 + wt.snow * 0.003) * Q.fogMul * (inDojo ? 0.12 : 1); }
   W.stars.material.opacity = night * (1 - wt.cloud) ; W.moon.material.opacity = night;
   W.moon.position.copy(camPos).addScaledVector(_v.set(-sd.x, Math.max(0.25, -sd.y), -sd.z).normalize(), 1500);
-  W.clouds.material.opacity = 0.12 + wt.cloud * 0.46; W.clouds.material.color.copy(fc).lerp(_c2.set('#ffffff'), 0.45 * day);
+  W.clouds.material.opacity = 0.12 + wt.cloud * 0.46;
+  /* Les nuages sont un matériau non éclairé : sans assombrissement, ils
+     restaient blancs et le ciel nocturne virait au bleu laiteux. */
+  W.clouds.material.color.copy(fc).lerp(_c2.set('#ffffff'), 0.45 * day).multiplyScalar(0.16 + 0.84 * day);
   W.clouds.rotation.y += dt * 0.002 * W.wind; W.clouds.position.x = camPos.x; W.clouds.position.z = camPos.z;
   for (const m of W.mists) { m.material.opacity = (0.12 + smooth(9, 5.5, t) * smooth(4, 5.5, t) * 0.5 + wt.fog * 0.4) * (0.35 + day * 0.65); m.material.color.copy(fc).lerp(_c2.set('#ffffff'), 0.3); }
-  renderer.toneMappingExposure = (lerp(0.64, 1.1, day) * (1 - wt.rain * 0.08) * (inDojo ? 0.9 : 1) + (W.flash || 0) * 0.22) * (W.underwater ? 0.68 : 1);
+  renderer.toneMappingExposure = (lerp(1.04, 0.94, day) * (1 - wt.rain * 0.08) * (inDojo ? 0.9 : 1) + (W.flash || 0) * 0.22) * (W.underwater ? 0.68 : 1);
   /* lumières intérieures : seulement la vallée où l'on se trouve */
   { const near = nearestRegion(target.x, target.z, 420); for (const rl of W.regionLights) { const on = near && near.id === rl.reg; rl.light.visible = !!on && Math.hypot(target.x - rl.light.position.x, target.z - rl.light.position.z) < 70; } }
   /* deux lampes partagées suivent les maisons les plus proches : intérieurs lisibles,
@@ -1676,16 +1734,18 @@ export function updateWorld(dt, camPos, scene, renderer, target, Q, inDojo) {
   }
   /* lumières de la nuit */
   const glow = smooth(0.25, -0.05, sd.y);
-  for (const m of W.lanternMats) m.emissiveIntensity = glow * 2.4;
-  for (const Lp of W.lights) Lp.intensity = glow * 10;
+  for (const m of W.lanternMats) m.emissiveIntensity = glow * 4.2;
+  for (const Lp of W.lights) Lp.intensity = glow * 16;
   for (const s of W.shojiMats) s.emissiveIntensity = 0.04 + day * (inDojo ? 0.12 : 0.25);
   W.fireflies.material.opacity = glow * (1 - wt.rain) * (0.6 + 0.4 * Math.sin(W.uTime.value * 3));
   for (const f of W.fire) { f.light.intensity = 3.5 + Math.sin(W.uTime.value * 17) * 0.8 + Math.sin(W.uTime.value * 7.3) * 0.6; f.mesh.scale.y = 1 + Math.sin(W.uTime.value * 13) * 0.15; }
   if (W.dojoLight) W.dojoLight.intensity = lerp(14, 2.5, day);
   /* eau */
-  M.water.normalMap.offset.set(W.uTime.value * 0.006, -W.uTime.value * 0.11);
+  /* textures optionnelles : si elles manquent, le monde ne doit pas planter
+     à chaque image (c'était une exception par frame, donc un jeu figé). */
+  if (M.water.normalMap) M.water.normalMap.offset.set(W.uTime.value * 0.006, -W.uTime.value * 0.11);
   if (W.foam) W.foam.material.opacity = 0.22 + W.wind * 0.06 + Math.sin(W.uTime.value * 1.7) * 0.04;
-  W.fall.map.offset.y = W.uTime.value * 1.6;
+  if (W.fall && W.fall.map) W.fall.map.offset.y = W.uTime.value * 1.6;
   const mp = W.mist.geometry.attributes.position; for (let i = 0; i < mp.count; i++) { let y = mp.getY(i) + dt * 1.2; if (y > WATER_Y(0) + 5) y = WATER_Y(0); mp.setY(i, y); } mp.needsUpdate = true;
   M.terrain.roughness = 0.94 - wt.rain * 0.4;
   /* neige autour de la caméra */

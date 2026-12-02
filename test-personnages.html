@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KAGE — planches de personnages</title>
+<style>
+  :root { --ink: #14100e; --paper: #e9e2d4; --gold: #b08a3e; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #14100e; color: var(--paper); font-family: Georgia, 'Times New Roman', serif; overflow: hidden; }
+  #stage { position: fixed; inset: 0; }
+  canvas { display: block; }
+  header { position: fixed; top: 0; left: 0; right: 0; padding: 16px 20px 12px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 18px;
+           background: linear-gradient(#14100e 26%, rgba(20,16,14,0)); pointer-events: none; z-index: 2; }
+  h1 { margin: 0; font-size: clamp(13px, 1.45vw, 22px); letter-spacing: .18em; font-weight: normal; white-space: nowrap; }
+  h1 b { color: var(--gold); font-weight: normal; }
+  #count { font-size: 12px; letter-spacing: .12em; opacity: .55; }
+  #controls { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); display: flex; gap: 8px; z-index: 3;
+              background: rgba(20,16,14,.78); border: 1px solid rgba(176,138,62,.35); padding: 8px; border-radius: 4px; backdrop-filter: blur(6px); }
+  button { font: inherit; font-size: 12px; letter-spacing: .12em; color: var(--paper); background: transparent; border: 1px solid rgba(233,226,212,.25);
+           padding: 7px 14px; border-radius: 3px; cursor: pointer; }
+  button:hover { border-color: var(--gold); color: #fff; }
+  button.on { background: var(--gold); color: #1a140e; border-color: var(--gold); }
+  #legend { position: fixed; right: 20px; bottom: 22px; font-size: 11px; line-height: 1.6; opacity: .45; text-align: right; z-index: 2; }
+  body.focus header, body.focus #legend, body.focus #pending { opacity: 0; }
+  #pending { position: fixed; left: 24px; bottom: 22px; font-size: 11px; line-height: 1.6; opacity: .5; max-width: 260px; z-index: 2; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<header>
+  <h1>KAGE <b>·</b> REBIRTH <b>—</b> PLANCHES</h1>
+  <span id="count"></span>
+</header>
+<div id="controls">
+  <button data-view="face" class="on">FACE</button>
+  <button data-view="side">PROFIL</button>
+  <button data-view="back">DOS</button>
+  <button id="spin">ROTATION</button>
+</div>
+<div id="legend">glisser pour tourner la caméra · molette pour zoomer</div>
+<div id="pending"></div>
+
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { Actor } from './actor.js';
+import { CHARACTERS, CHARACTER_IDS, lookOf } from './data/characters.js';
+
+const stage = document.getElementById('stage');
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+stage.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#1b1714');
+scene.fog = new THREE.Fog('#1b1714', 16, 34);
+
+const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 120);
+
+/* sol : disque sombre, légèrement texturé par une grille de pointillés */
+const ground = new THREE.Mesh(
+  new THREE.CircleGeometry(16, 64),
+  new THREE.MeshStandardMaterial({ color: '#2a241f', roughness: 0.96 })
+);
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; scene.add(ground);
+const grid = new THREE.GridHelper(24, 48, 0x4a3f33, 0x322b24);
+grid.position.y = 0.002; scene.add(grid);
+
+const hemi = new THREE.HemisphereLight('#d8e0ee', '#3a2c20', 1.5); scene.add(hemi);
+const key = new THREE.DirectionalLight('#ffe8c8', 2.6);
+key.position.set(4, 7, 6); key.castShadow = true;
+key.shadow.mapSize.set(1024, 1024); key.shadow.camera.left = -10; key.shadow.camera.right = 10;
+key.shadow.camera.top = 8; key.shadow.camera.bottom = -4; scene.add(key);
+const rim = new THREE.DirectionalLight('#8fb0d8', 0.9); rim.position.set(-6, 4, -5); scene.add(rim);
+const fill = new THREE.DirectionalLight('#ffe0c0', 0.5); fill.position.set(0, 2, 8); scene.add(fill);
+
+const ids = CHARACTER_IDS;
+const n = ids.length;
+const cols = n <= 16 ? 4 : 5;
+const rows = Math.ceil(n / cols);
+const sx = 1.62, sz = 2.28;
+const actors = [];
+
+function label(text) {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 128;
+  const g = c.getContext('2d');
+  g.textAlign = 'center'; g.fillStyle = '#f4ead8';
+  g.font = '600 50px Georgia, serif'; g.fillText(text, 256, 82);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, transparent: true, depthWrite: false }));
+  s.scale.set(0.98, 0.245, 1); return s;
+}
+
+ids.forEach((id, i) => {
+  const c = CHARACTERS[id];
+  const col = i % cols, row = Math.floor(i / cols);
+  const x = (col - (cols - 1) / 2) * sx + (row % 2 ? sx * 0.5 : 0);
+  const z = (row - (rows - 1) / 2) * sz;
+  const actor = new Actor(scene, lookOf(id));
+  actor.root.position.set(x, 0, z);
+  actor.root.rotation.y = 0;
+  scene.add(actor.root);
+  const tag = label(c.name);
+  tag.position.set(x, 2.02 * c.scale + 0.16, z);
+  scene.add(tag);
+  actors.push({ actor, base: 0, x, z, scale: c.scale, tag });
+});
+
+/* caméra : cadre l'ensemble, puis se laisse tourner et zoomer */
+const target = new THREE.Vector3(0, 1.0, 0);
+let yaw = 0, pitch = 0.36, dist = 6, baseDist = 6, focused = null;
+function fitCamera() {
+  const w = (cols - 1) * sx + 1.9;
+  const h = (rows - 1) * sz + 3.5;
+  const v = THREE.MathUtils.degToRad(camera.fov);
+  const dH = (h / 2) / Math.tan(v / 2);
+  const dW = (w / 2) / Math.tan(v / 2) / Math.max(0.35, camera.aspect);
+  baseDist = Math.max(dH, dW) * 1.12;
+  dist = baseDist;
+}
+function placeCamera() {
+  const cy = Math.cos(pitch), sy = Math.sin(pitch);
+  camera.position.set(target.x + Math.sin(yaw) * dist * cy, target.y + dist * sy + 0.5, target.z + Math.cos(yaw) * dist * cy);
+  camera.lookAt(target);
+}
+fitCamera(); placeCamera();
+
+let view = 0, spin = false, dragging = false, px = 0, py = 0;
+document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => {
+  document.querySelectorAll('[data-view]').forEach((o) => o.classList.remove('on'));
+  b.classList.add('on'); spin = false; document.getElementById('spin').classList.remove('on');
+  view = b.dataset.view === 'face' ? 0 : b.dataset.view === 'side' ? Math.PI / 2 : Math.PI;
+}));
+document.getElementById('spin').addEventListener('click', (e) => { spin = !spin; e.currentTarget.classList.toggle('on', spin); });
+
+renderer.domElement.addEventListener('pointerdown', (e) => { dragging = true; px = e.clientX; py = e.clientY; renderer.domElement.setPointerCapture(e.pointerId); });
+renderer.domElement.addEventListener('pointerup', () => { dragging = false; });
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (!dragging) return;
+  yaw -= (e.clientX - px) * 0.008; pitch = Math.max(-0.15, Math.min(0.65, pitch + (e.clientY - py) * 0.005));
+  px = e.clientX; py = e.clientY; placeCamera();
+});
+renderer.domElement.addEventListener('wheel', (e) => { dist = Math.max(3.4, Math.min(22, dist + e.deltaY * 0.005)); placeCamera(); }, { passive: true });
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h);   camera.aspect = w / h; camera.updateProjectionMatrix();
+  if (!focused) fitCamera();
+  placeCamera();
+}
+addEventListener('resize', resize); resize();
+
+/* Examen d'un seul personnage : test-personnages.html?focus=akira */
+function focus(id) {
+  const a = actors.find((x) => x.actor.o.name === CHARACTERS[id]?.name);
+  if (!a) return false;
+  for (const o of actors) { o.actor.root.visible = o === a; o.tag.visible = o === a; }
+  focused = id; document.body.classList.add('focus');
+  target.set(a.x, 1.00 * a.scale, a.z); dist = 3.6 * (0.62 + 0.38 * a.scale); pitch = 0.04; yaw = 0; placeCamera(); return true;
+}
+function showAll() {
+  focused = null; document.body.classList.remove('focus');
+  for (const o of actors) { o.actor.root.visible = true; o.tag.visible = true; }
+  target.set(0, 1.0, 0); yaw = 0; pitch = 0.36; fitCamera(); placeCamera();
+}
+const only = new URLSearchParams(location.search).get('focus');
+if (only) focus(only);
+window.KAGE_TEST = { scene, camera, actors, focus, showAll, placeCamera };
+const focusSelect = document.createElement('select');
+const allOpt = document.createElement('option'); allOpt.value = ''; allOpt.textContent = 'TOUS'; focusSelect.appendChild(allOpt);
+for (const id of ids) { const o = document.createElement('option'); o.value = id; o.textContent = CHARACTERS[id].name; focusSelect.appendChild(o); }
+focusSelect.style.cssText = 'background:#14100e;color:#e9e2d4;border:1px solid #b08a3e;padding:7px;font:inherit;font-size:12px;border-radius:3px';
+focusSelect.addEventListener('change', () => { if (focusSelect.value) focus(focusSelect.value); else showAll(); });
+document.getElementById('controls').appendChild(focusSelect);
+
+document.getElementById('count').textContent = `${n} personnages · ${19 - n} fiches en attente`;
+document.getElementById('pending').textContent = n < 19 ? 'Envoie les fiches restantes : la page se complète automatiquement.' : '';
+
+const clock = new THREE.Clock();
+let acc = 0;
+function frame() {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.05, clock.getDelta());
+  acc += dt;
+  if (spin) view += dt * 0.5;
+  for (const a of actors) {
+    // rotation douce vers la vue choisie, sans à-coup
+    const cur = a.actor.root.rotation.y;
+    a.actor.root.rotation.y = cur + (view - cur) * Math.min(1, dt * 6);
+    a.actor.animate(dt, { speed: 0, stance: 'free' });
+  }
+  renderer.render(scene, camera);
+}
+frame();
+</script>
+</body>
+</html>

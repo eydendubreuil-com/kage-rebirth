@@ -1,19 +1,21 @@
 /* KAGE: REBIRTH — les dix dojos, les combattants jouables, l'équipement et les boutiques.
-   Module de données pur : aucun import, utilisable par le monde, l'histoire et l'interface. */
+   Module de données, utilisable par le monde, l'histoire et l'interface. */
+import { lookOf } from './data/characters.js?v=20261221';
 
 export const MAP_SIZE = 1900;
 
 /* look des maîtres et champions */
 const LOOK = {
-  kuro: { outfit: 'kuro', hair: 'capuche', mask: true, scarf: true, chains: true, sword: true },
-  tetsu: { outfit: 'tetsu', hair: 'court', beard: true, chains: false, sword: true, scale: 1.16 },
-  akane: { outfit: 'akane', hair: 'queue', band: true, chains: true, sword: true },
-  nagi: { outfit: 'nagi', hair: 'chignon', scarf: true, chains: false, sword: true },
-  hisui: { outfit: 'hisui', hair: 'queue', band: true, chains: true, sword: true },
-  yuki: { outfit: 'yuki', hair: 'chignon', scarf: true, chains: true, sword: true },
-  raiden: { outfit: 'raiden', hair: 'court', band: true, chains: false, sword: true, scale: 1.08 },
-  tsuki: { outfit: 'tsuki', hair: 'queue', mask: true, scarf: true, chains: true, sword: true },
-  kage: { outfit: 'mugen', hair: 'capuche', mask: true, scarf: true, chains: true, sword: true, scale: 1.12 },
+  kuro: lookOf('kuro'),
+  tetsu: lookOf('tetsu'),
+  akane: lookOf('akane'),
+  nagi: lookOf('nagi'),
+  hisui: lookOf('hisui'),
+  yuki: lookOf('yuki'),
+  raiden: lookOf('raiden'),
+  tsuki: lookOf('tsuki'),
+  kage: { outfit: 'mugen', hair: 'capuche', mask: true, scarf: true, chains: true, sword: true, scale: 1.12, model: 'kage' },
+  mugen: lookOf('kage'),
 };
 
 const SHOP_BASE = [
@@ -173,7 +175,10 @@ export const REGIONS = RAW.map((r) => {
     { name: 'Élève', look: { outfit: 'cendre', hair: 'chignon', band: true, sword: true } },
     { name: 'Élève', look: { outfit: 'foret', hair: 'court', band: true, sword: true } },
   ];
-  R.masterLook = LOOK[r.id] || LOOK.kuro;
+  /* LOOK est indexé par nom de personnage, pas par id de région : sans cette
+     correspondance, Tetsu, Akane, Nagi et Kage prenaient tous le modèle de Kuro. */
+  const mk = String(r.master || '').replace(/^ma[iî]tre\s+/i, '').trim().toLowerCase().replace(/[^a-z]/g, '');
+  R.masterLook = LOOK[mk] || LOOK[r.id] || LOOK.kuro;
   R.bossLook = { ...R.masterLook, scale: R.boss.scale };
   return R;
 });
@@ -200,10 +205,10 @@ export function sealsCount(seals) { return Object.keys(seals || {}).length; }
 
 /* ---------- combattants jouables ---------- */
 export const CHARS = {
-  sora: { name: 'Sora', title: "L'enfant de la vallée", look: { outfit: 'encre', hair: 'chignon', band: true, scarf: true }, speed: 1.0, hp: 1.0, dmg: 1.0, en: 1.0, blurb: 'Équilibré. Trois coups rapides, une garde sûre.', unlock: null },
-  akira: { name: 'Akira', title: 'Le poing du dojo', look: { outfit: 'indigo', hair: 'queue', band: true, chains: true, scarf: false }, speed: 0.94, hp: 1.25, dmg: 1.16, en: 0.9, blurb: 'Lent mais puissant. Encaisse et punit.', unlock: 'seal:sakura' },
-  rei: { name: 'Rei', title: 'Celle qui se souvient', look: { outfit: 'kage', hair: 'capuche', mask: true, scarf: true, chains: true }, speed: 1.13, hp: 0.88, dmg: 1.02, en: 1.2, blurb: 'Rapide et insaisissable. Peu de vie, beaucoup d\'énergie.', unlock: 'seals:3' },
-  hana: { name: 'Hana', title: 'La maîtresse du vent', look: { outfit: 'hana', hair: 'queue', scarf: false }, speed: 1.04, hp: 1.0, dmg: 1.1, en: 1.25, blurb: 'La technique avant la force. Techniques moins chères.', unlock: 'seals:6' },
+  sora: { name: 'Sora', title: "L'enfant de la vallée", look: lookOf('sora'), speed: 1.0, hp: 1.0, dmg: 1.0, en: 1.0, blurb: 'Équilibré. Trois coups rapides, une garde sûre.', unlock: null },
+  akira: { name: 'Akira', title: 'Le poing du dojo', look: lookOf('akira'), speed: 0.94, hp: 1.25, dmg: 1.16, en: 0.9, blurb: 'Lent mais puissant. Encaisse et punit.', unlock: 'seal:sakura' },
+  rei: { name: 'Rei', title: 'Celle qui se souvient', look: lookOf('rei'), speed: 1.13, hp: 0.88, dmg: 1.02, en: 1.2, blurb: 'Rapide et insaisissable. Peu de vie, beaucoup d\'énergie.', unlock: 'seals:3' },
+  hana: { name: 'Hana', title: 'La maîtresse du vent', look: lookOf('hana'), speed: 1.04, hp: 1.0, dmg: 1.1, en: 1.25, blurb: 'La technique avant la force. Techniques moins chères.', unlock: 'seals:6' },
 };
 
 /* ---------- équipement ---------- */

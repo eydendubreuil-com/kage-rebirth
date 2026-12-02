@@ -63,10 +63,25 @@ export function polyDist(pts, x, z) {
 const TEX = {};
 let MAX_ANISO = 8;
 export function setMaxAnisotropy(v) { MAX_ANISO = Math.max(1, Math.min(16, v || 8)); return MAX_ANISO; }
-export function canvasTex(key, w, h, draw, rep = [1, 1], color = true) {
+export function canvasTex(key, w, h, draw, rep = [1, 1], color = true, bleed = null) {
   if (TEX[key]) return TEX[key];
-  const c = document.createElement('canvas'); c.width = w; c.height = h;
-  const g = c.getContext('2d'); draw(g, w, h);
+  /* Les petites textures sont peintes à deux fois la résolution : le dessin
+     reste identique (le contexte est mis à l'échelle), mais deux fois plus de
+     pixels — c'est ce qui manquait de netteté sur le bois, la pierre et les
+     tuiles vus de près. */
+  const hd = (w <= 256 && h <= 512) ? 2 : 1;
+  const c = document.createElement('canvas'); c.width = w * hd; c.height = h * hd;
+  const g = c.getContext('2d'); g.scale(hd, hd); draw(g, w, h);
+  /* Les pixels transparents d'un canvas sont noirs (0,0,0,0). Avec le filtrage
+     et les mipmaps, les découpes (feuilles, pétales, fougères) se retrouvaient
+     cernées de noir, jusqu'à devenir des échardes opaques à distance. On teinte
+     les pixels transparents avec la couleur dominante du feuillage : les bords
+     restent doux et plus aucune silhouette ne vire au noir. */
+  if (bleed) {
+    const im = g.getImageData(0, 0, c.width, c.height), d = im.data;
+    for (let i = 0; i < d.length; i += 4) if (d[i + 3] < 10) { d[i] = bleed[0]; d[i + 1] = bleed[1]; d[i + 2] = bleed[2]; }
+    g.putImageData(im, 0, 0);
+  }
   const t = new THREE.CanvasTexture(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rep[0], rep[1]);
   if (color) t.colorSpace = THREE.SRGBColorSpace;
@@ -93,6 +108,9 @@ export function normalTex(key, src, strength = 2, rep = [1, 1]) {
   TEX[key] = t; return t;
 }
 function grain(g, w, h, amt, seed = 1) {
+  /* Lit le canvas réel (et non la taille logique) : les textures rendues en
+     haute résolution gardent ainsi leur grain fin sur toute la surface. */
+  w = g.canvas.width; h = g.canvas.height;
   const r = mulberry32(seed), im = g.getImageData(0, 0, w, h), d = im.data;
   for (let i = 0; i < d.length; i += 4) { const n = (r() - 0.5) * amt; d[i] += n; d[i + 1] += n; d[i + 2] += n; }
   g.putImageData(im, 0, 0);
@@ -133,12 +151,14 @@ export const T = {
     grain(g, w, h, 16, 11);
   }),
   roof: () => canvasTex('roof', 256, 256, (g, w, h) => {
-    g.fillStyle = '#3a3f46'; g.fillRect(0, 0, w, h);
+    /* Tuiles de kawara : un gris ardoise moyen. Trop sombres, elles
+       s'effondraient en aplat noir au plein midi. */
+    g.fillStyle = '#666d77'; g.fillRect(0, 0, w, h);
     const r = mulberry32(13), cw = 32, rh = 28;
     for (let y = 0; y < h; y += rh) for (let x = 0; x < w; x += cw) {
       const s = r() * 24 - 12;
       const gr = g.createLinearGradient(x, 0, x + cw, 0);
-      gr.addColorStop(0, `rgb(${40 + s},${44 + s},${50 + s})`); gr.addColorStop(0.5, `rgb(${92 + s},${98 + s},${106 + s})`); gr.addColorStop(1, `rgb(${34 + s},${38 + s},${44 + s})`);
+      gr.addColorStop(0, `rgb(${78 + s},${84 + s},${92 + s})`); gr.addColorStop(0.5, `rgb(${138 + s},${146 + s},${156 + s})`); gr.addColorStop(1, `rgb(${70 + s},${76 + s},${84 + s})`);
       g.fillStyle = gr; g.beginPath(); g.ellipse(x + cw / 2, y + rh / 2, cw / 2, rh * 0.62, 0, 0, Math.PI * 2); g.fill();
       g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(x, y + rh - 3, cw, 3);
     }
@@ -181,30 +201,46 @@ export const T = {
   ground: () => canvasTex('ground', 256, 256, (g, w, h) => {
     g.fillStyle = '#808080'; g.fillRect(0, 0, w, h);
     const r = mulberry32(37);
-    for (let k = 0; k < 2600; k++) { const v = 90 + r() * 90; g.fillStyle = `rgba(${v},${v},${v},0.35)`; g.fillRect(r() * w, r() * h, 1 + r() * 3, 1 + r() * 3); }
-    grain(g, w, h, 30, 37);
+    /* Taches larges et douces, sans grain : des milliers de points de 1 à 3 px,
+       répétés sur tout le sol, ne pouvaient pas être échantillonnés au loin et
+       se lisaient comme de larges bandes verticales. */
+    for (let k = 0; k < 110; k++) {
+      const x = r() * w, y = r() * h, rad = 16 + r() * 52, v = Math.round(104 + r() * 46);
+      for (const [ox, oy] of [[0, 0], [w, 0], [-w, 0], [0, h], [0, -h], [w, h], [-w, -h], [w, -h], [-w, h]]) {
+        const grd = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, rad);
+        grd.addColorStop(0, `rgba(${v},${v},${v},0.3)`);
+        grd.addColorStop(1, `rgba(${v},${v},${v},0)`);
+        g.fillStyle = grd; g.beginPath(); g.arc(x + ox, y + oy, rad, 0, Math.PI * 2); g.fill();
+      }
+    }
   }, [1, 1], false),
-  cloth: (key, base, pattern, accent) => canvasTex('cloth_' + key, 256, 256, (g, w, h) => {
+  cloth: (key, base, pattern, accent) => canvasTex('cloth_' + key, 512, 512, (g, w, h) => {
     g.fillStyle = base; g.fillRect(0, 0, w, h);
-    for (let y = 0; y < h; y += 2) { g.fillStyle = 'rgba(0,0,0,0.06)'; g.fillRect(0, y, w, 1); }
-    for (let x = 0; x < w; x += 2) { g.fillStyle = 'rgba(255,255,255,0.035)'; g.fillRect(x, 0, 1, h); }
-    g.strokeStyle = accent; g.fillStyle = accent; g.lineWidth = 2;
-    if (pattern === 'seigaiha') for (let y = 0; y < h + 32; y += 16) for (let x = (y / 16) % 2 ? 16 : 0; x < w + 32; x += 32) for (let k = 3; k > 0; k--) { g.beginPath(); g.arc(x, y, k * 5, Math.PI, 0); g.stroke(); }
-    if (pattern === 'asanoha') for (let y = 0; y < h; y += 32) for (let x = 0; x < w; x += 32) { g.globalAlpha = 0.5; g.beginPath(); for (let a = 0; a < 6; a++) { g.moveTo(x + 16, y + 16); g.lineTo(x + 16 + Math.cos(a * Math.PI / 3) * 16, y + 16 + Math.sin(a * Math.PI / 3) * 16); } g.stroke(); g.globalAlpha = 1; }
-    if (pattern === 'stripe') for (let x = 0; x < w; x += 22) { g.globalAlpha = 0.35; g.fillRect(x, 0, 5, h); g.globalAlpha = 1; }
-    if (pattern === 'dots') for (let y = 8; y < h; y += 24) for (let x = (y / 24) % 2 ? 20 : 8; x < w; x += 24) { g.beginPath(); g.arc(x, y, 3, 0, Math.PI * 2); g.fill(); }
+    /* armure tissée : fils serrés, irrégularités de soie et léger galbe d'éclairage */
+    for (let y = 0; y < h; y += 4) { g.fillStyle = 'rgba(0,0,0,0.055)'; g.fillRect(0, y, w, 1.4); }
+    for (let x = 0; x < w; x += 4) { g.fillStyle = 'rgba(255,255,255,0.035)'; g.fillRect(x, 0, 1.2, h); }
+    const slub = mulberry32(83);
+    for (let k = 0; k < 900; k++) { const x = slub() * w, y = slub() * h, a = 0.03 + slub() * 0.06; g.fillStyle = `rgba(${slub() < 0.5 ? '255,250,240' : '0,0,0'},${a})`; g.fillRect(x, y, 2 + slub() * 9, 1); }
+    const sheen = g.createLinearGradient(0, 0, w, h); sheen.addColorStop(0, 'rgba(255,255,255,0.05)'); sheen.addColorStop(0.5, 'rgba(255,255,255,0)'); sheen.addColorStop(1, 'rgba(0,0,0,0.06)');
+    g.fillStyle = sheen; g.fillRect(0, 0, w, h);
+    g.strokeStyle = accent; g.fillStyle = accent; g.lineWidth = 3;
+    if (pattern === 'seigaiha') for (let y = 0; y < h + 64; y += 32) for (let x = (y / 32) % 2 ? 32 : 0; x < w + 64; x += 64) for (let k = 3; k > 0; k--) { g.beginPath(); g.arc(x, y, k * 10, Math.PI, 0); g.stroke(); }
+    if (pattern === 'asanoha') for (let y = 0; y < h; y += 64) for (let x = 0; x < w; x += 64) { g.globalAlpha = 0.5; g.beginPath(); for (let a = 0; a < 6; a++) { g.moveTo(x + 32, y + 32); g.lineTo(x + 32 + Math.cos(a * Math.PI / 3) * 32, y + 32 + Math.sin(a * Math.PI / 3) * 32); } g.stroke(); g.globalAlpha = 1; }
+    if (pattern === 'stripe') for (let x = 0; x < w; x += 44) { g.globalAlpha = 0.35; g.fillRect(x, 0, 10, h); g.globalAlpha = 1; }
+    if (pattern === 'dots') for (let y = 16; y < h; y += 48) for (let x = (y / 48) % 2 ? 40 : 16; x < w; x += 48) { g.beginPath(); g.arc(x, y, 6, 0, Math.PI * 2); g.fill(); }
     grain(g, w, h, 12, 41);
   }, [2, 2]),
-  blossom: () => canvasTex('blossom', 256, 256, (g, w, h) => {
+  blossom: () => canvasTex('blossom', 512, 512, (g, w, h) => {
     const r = mulberry32(43); g.clearRect(0, 0, w, h);
-    for (let k = 0; k < 140; k++) {
-      const a = r() * Math.PI * 2, d = Math.pow(r(), 0.7) * 110, x = 128 + Math.cos(a) * d, y = 128 + Math.sin(a) * d;
-      const s = 7 + r() * 9, l = 78 + r() * 16;
-      g.fillStyle = `hsl(${338 + r() * 18},${55 + r() * 25}%,${l}%)`;
-      for (let p = 0; p < 5; p++) { const pa = p * 1.2566 + r(); g.beginPath(); g.ellipse(x + Math.cos(pa) * s * 0.5, y + Math.sin(pa) * s * 0.5, s * 0.5, s * 0.32, pa, 0, Math.PI * 2); g.fill(); }
-      g.fillStyle = '#c2557a'; g.beginPath(); g.arc(x, y, 1.6, 0, Math.PI * 2); g.fill();
+    for (let k = 0; k < 420; k++) {
+      const a = r() * Math.PI * 2, d = Math.pow(r(), 0.7) * 226, x = 256 + Math.cos(a) * d, y = 256 + Math.sin(a) * d;
+      const s = 9 + r() * 15, l = 74 + r() * 20;
+      g.fillStyle = `hsl(${336 + r() * 22},${52 + r() * 28}%,${l}%)`;
+      for (let p = 0; p < 5; p++) { const pa = p * 1.2566 + r(); g.beginPath(); g.ellipse(x + Math.cos(pa) * s * 0.5, y + Math.sin(pa) * s * 0.5, s * 0.54, s * 0.3, pa, 0, Math.PI * 2); g.fill(); }
+      g.fillStyle = 'rgba(190,70,110,0.85)'; g.beginPath(); g.arc(x, y, 1.9, 0, Math.PI * 2); g.fill();
+      g.fillStyle = 'rgba(255,240,246,0.5)'; g.beginPath(); g.arc(x - s * 0.2, y - s * 0.2, s * 0.16, 0, Math.PI * 2); g.fill();
     }
-  }),
+  }, [1, 1], true, [214, 168, 178]),
   needles: () => canvasTex('needles', 128, 128, (g, w, h) => {
     const r = mulberry32(47); g.clearRect(0, 0, w, h);
     for (let k = 0; k < 500; k++) { const x = r() * w, y = r() * h * 0.9; g.strokeStyle = `hsl(${100 + r() * 30},${35 + r() * 20}%,${16 + r() * 18}%)`; g.lineWidth = 1.4;
@@ -212,24 +248,36 @@ export const T = {
   }),
   maple: () => canvasTex('maple', 256, 256, (g, w, h) => {
     const r = mulberry32(53); g.clearRect(0, 0, w, h);
-    for (let k = 0; k < 160; k++) { const a = r() * 6.28, d = Math.pow(r(), 0.7) * 110, x = 128 + Math.cos(a) * d, y = 128 + Math.sin(a) * d, s = 6 + r() * 7;
-      g.fillStyle = `hsl(${2 + r() * 26},${70 + r() * 20}%,${36 + r() * 18}%)`; g.beginPath();
+    for (let k = 0; k < 160; k++) { const a = r() * 6.28, d = Math.pow(r(), 0.7) * 110, x = 128 + Math.cos(a) * d, y = 128 + Math.sin(a) * d, s = 7 + r() * 8;
+      g.fillStyle = `hsl(${2 + r() * 26},${70 + r() * 20}%,${40 + r() * 18}%)`; g.beginPath();
       for (let p = 0; p < 5; p++) { const pa = -1.57 + (p - 2) * 0.6; g.lineTo(x + Math.cos(pa) * s, y + Math.sin(pa) * s); g.lineTo(x + Math.cos(pa + 0.3) * s * 0.4, y + Math.sin(pa + 0.3) * s * 0.4); }
       g.fill(); }
-  }),
-  foliage: () => canvasTex('foliage', 256, 256, (g, w, h) => {
+  }, [1, 1], true, [150, 74, 48]),
+  foliage: () => canvasTex('foliage', 512, 512, (g, w, h) => {
     const r = mulberry32(57); g.clearRect(0, 0, w, h);
-    for (let k = 0; k < 260; k++) {
-      const a = r() * 6.28, d = Math.pow(r(), 0.65) * 112, x = 128 + Math.cos(a) * d, y = 128 + Math.sin(a) * d, s = 5 + r() * 10;
-      g.fillStyle = `hsl(${96 + r() * 34},${38 + r() * 24}%,${34 + r() * 24}%)`;
-      g.beginPath(); g.ellipse(x, y, s, s * 0.55, r() * 3, 0, Math.PI * 2); g.fill();
+    for (let k = 0; k < 620; k++) {
+      const a = r() * 6.28, d = Math.pow(r(), 0.65) * 228, x = 256 + Math.cos(a) * d, y = 256 + Math.sin(a) * d, s = 7 + r() * 16;
+      g.fillStyle = `hsl(${92 + r() * 36},${40 + r() * 26}%,${32 + r() * 24}%)`;
+      g.beginPath(); g.ellipse(x, y, s, s * 0.5, r() * 3, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = 'rgba(24,40,18,0.35)'; g.lineWidth = 1; g.beginPath(); g.moveTo(x - s * 0.7, y); g.lineTo(x + s * 0.7, y); g.stroke();
     }
-    for (let k = 0; k < 60; k++) { g.fillStyle = `rgba(255,255,255,${0.05 + r() * 0.12})`; g.beginPath(); g.arc(r() * w, r() * h, 1 + r() * 3, 0, 7); g.fill(); }
-  }),
+    for (let k = 0; k < 120; k++) { g.fillStyle = `rgba(240,255,220,${0.04 + r() * 0.12})`; g.beginPath(); g.arc(r() * w, r() * h, 1 + r() * 3, 0, 7); g.fill(); }
+  }, [1, 1], true, [52, 74, 38]),
   bambooLeaf: () => canvasTex('bambooLeaf', 128, 128, (g, w, h) => {
     const r = mulberry32(59); g.clearRect(0, 0, w, h);
-    for (let k = 0; k < 70; k++) { const x = r() * w, y = r() * h, a = r() * 6.28; g.fillStyle = `hsl(${85 + r() * 25},${40 + r() * 25}%,${28 + r() * 18}%)`;
+    for (let k = 0; k < 70; k++) { const x = r() * w, y = r() * h, a = r() * 6.28; g.fillStyle = `hsl(${85 + r() * 25},${40 + r() * 25}%,${32 + r() * 18}%)`;
       g.beginPath(); g.ellipse(x, y, 14, 2.6, a, 0, Math.PI * 2); g.fill(); }
+  }, [1, 1], true, [70, 82, 42]),
+  /* iris : fibres radiales, anneau sombre et reflet — l'œil cesse d'être une bille */
+  iris: (key, color) => canvasTex('iris_' + key, 128, 128, (g, w, h) => {
+    const r = mulberry32(97); g.clearRect(0, 0, w, h);
+    g.translate(64, 64);
+    const gr = g.createRadialGradient(0, 0, 4, 0, 0, 60);
+    gr.addColorStop(0, '#050506'); gr.addColorStop(0.3, '#0a0807'); gr.addColorStop(0.42, '#171008'); gr.addColorStop(0.5, color); gr.addColorStop(0.8, color); gr.addColorStop(1, '#22160f');
+    g.fillStyle = gr; g.beginPath(); g.arc(0, 0, 60, 0, Math.PI * 2); g.fill();
+    for (let k = 0; k < 190; k++) { const a = r() * 6.28, d0 = 20 + r() * 16, d1 = 44 + r() * 14; g.strokeStyle = `rgba(${r() < 0.5 ? '255,246,225' : '12,8,6'},${0.05 + r() * 0.16})`; g.lineWidth = 1; g.beginPath(); g.moveTo(Math.cos(a) * d0, Math.sin(a) * d0); g.lineTo(Math.cos(a) * d1, Math.sin(a) * d1); g.stroke(); }
+    g.strokeStyle = 'rgba(8,6,5,0.75)'; g.lineWidth = 3; g.beginPath(); g.arc(0, 0, 59, 0, Math.PI * 2); g.stroke();
+    g.fillStyle = 'rgba(255,253,245,0.85)'; g.beginPath(); g.arc(-16, -20, 5, 0, Math.PI * 2); g.fill();
   }),
   waterN: () => {
     const h = canvasTex('waterH', 256, 256, (g, w, hh) => {
@@ -273,10 +321,11 @@ export const T = {
     const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.4, 'rgba(255,255,255,0.4)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
     g.fillStyle = gr; g.fillRect(0, 0, w, h);
   }),
-  petal: () => canvasTex('petal', 32, 32, (g, w, h) => {
-    g.clearRect(0, 0, w, h); g.fillStyle = '#f6c6d3'; g.beginPath(); g.ellipse(16, 16, 13, 8, 0.3, 0, Math.PI * 2); g.fill();
-    g.fillStyle = '#e897ad'; g.beginPath(); g.ellipse(12, 16, 4, 3, 0.3, 0, Math.PI * 2); g.fill();
-  }),
+  petal: () => canvasTex('petal', 64, 64, (g, w, h) => {
+    g.clearRect(0, 0, w, h); g.fillStyle = '#f6c6d3'; g.beginPath(); g.ellipse(32, 32, 27, 16, 0.3, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#e897ad'; g.beginPath(); g.ellipse(24, 32, 8, 6, 0.3, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = 'rgba(190,90,120,0.35)'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(10, 40); g.lineTo(52, 24); g.stroke();
+  }, [1, 1], true, [246, 198, 211]),
   ray: () => canvasTex('ray', 64, 256, (g, w, h) => {
     const gr = g.createLinearGradient(0, 0, w, 0); gr.addColorStop(0, 'rgba(255,240,210,0)'); gr.addColorStop(0.5, 'rgba(255,240,210,1)'); gr.addColorStop(1, 'rgba(255,240,210,0)');
     g.fillStyle = gr; g.fillRect(0, 0, w, h);

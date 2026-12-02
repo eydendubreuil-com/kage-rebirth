@@ -1,11 +1,11 @@
 /* KAGE: REBIRTH — commandes secrètes : dix mots anciens et le code du créateur.
    Tape les mots en jeu (sans ouvrir de menu) pour invoquer leurs effets. */
 import * as THREE from 'three';
-import { G, notify, spawnEnemy, hpMaxOf, ring } from './game.js';
-import { W, groundAt } from './world.js';
-import { ST, SKILLS, save } from './story.js';
-import { S } from './audio.js';
-import { SECRETS, CHARS } from './regions.js';
+import { G, notify, spawnEnemy, hpMaxOf, ring } from './game.js?v=20261221';
+import { W, groundAt } from './world.js?v=20261221';
+import { ST, SKILLS, save } from './story.js?v=20261221';
+import { S } from './audio.js?v=20261221';
+import { SECRETS, CHARS } from './regions.js?v=20261221';
 
 const cool = {};
 const V = (x, y, z) => new THREE.Vector3(x, y, z);

@@ -1,0 +1,7 @@
+
+# Blender portable (rig automatique) + sorties de contrôle
+tools/blender/
+tools/rig-check*/
+
+# Clés API (jamais versionnées)
+.env

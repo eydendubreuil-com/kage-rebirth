@@ -1,12 +1,23 @@
 /* KAGE: REBIRTH — interface : menus, HUD, carte, journal, dialogues, cinématiques */
 import * as THREE from 'three';
-import { G, setLook, hpMaxOf } from './game.js';
-import { W } from './world.js';
-import { ST, QUESTS, curStep, activeTarget, dialogNext, dialogSay, closeDialog, ITEMS, useItem, SKILLS, buySkill, need, save, exportCode, importCode } from './story.js';
-import { OUTFITS, HAIRS, SKINS } from './actor.js';
-import { CHARS, GEAR, REGIONS, MAP_SIZE, sealsCount } from './regions.js';
-import { S, A, applyVolumes, TRACK_NAMES } from './audio.js';
-import { angDiff, clamp } from './util.js';
+import { G, setLook, hpMaxOf } from './game.js?v=20261221';
+import { W } from './world.js?v=20261221';
+import { ST, QUESTS, curStep, activeTarget, dialogNext, dialogSay, closeDialog, ITEMS, useItem, SKILLS, buySkill, need, save, exportCode, importCode } from './story.js?v=20261221';
+import { OUTFITS, HAIRS, SKINS } from './actor.js?v=20261221';
+import { CHARS, GEAR, REGIONS, MAP_SIZE, sealsCount } from './regions.js?v=20261221';
+import { S, A, applyVolumes, TRACK_NAMES } from './audio.js?v=20261221';
+import { angDiff, clamp } from './util.js?v=20261221';
+import { POSTURES, unlockedPostures, postureIdOf, setPosture } from './combat-postures.js?v=20261221';
+import { CALM } from './combat-calme.js?v=20261221';
+import { board, rankOf, startDuel } from './duels.js?v=20261221';
+import { listOf } from './challenges.js?v=20261221';
+import { forgeHTML, bladeName, MATS } from './forge.js?v=20261221';
+import { inkFog } from './map-ink.js?v=20261221';
+import { journalHTML } from './journal.js?v=20261221';
+import { houseHTML } from './house.js?v=20261221';
+import { albumHTML } from './album.js?v=20261221';
+import { lettersHTML } from './letters.js?v=20261221';
+import { memoriesHTML } from './memories.js?v=20261221';
 
 const $ = (id) => document.getElementById(id);
 export const UI = { panel: null, pauseTab: null, prompt: null, bubbles: [], loreOpen: false, helpT: 0 };
@@ -36,7 +47,7 @@ export function panelHTML(kind, ctx) {
   }
   if (kind === 'perso') {
     const lk = G.pl.look, opt = (grp, val, label, on, lock) => `<button class="opt ${on ? 'on' : ''} ${lock ? 'lock' : ''}" data-g="${grp}" data-v="${val}">${label}</button>`;
-    const outs = Object.entries(OUTFITS).map(([k, o]) => opt('outfit', k, o.name.split(' (')[0], lk.outfit === k, o.locked && !ST.unlocks[o.locked])).join('');
+    const outs = Object.entries(OUTFITS).map(([k, o]) => opt('outfit', k, o.name.split(' (')[0], lk.outfit === k, o.locked && !(ST.unlocks[o.locked] || ST.seals[o.locked]))).join('');
     const cards = Object.entries(CHARS).map(([k, c]) => { const on = G.pl.char === k, locked = !ST.chars[k];
       return `<button class="char ${on ? 'on' : ''} ${locked ? 'lock' : ''}" data-char="${k}" ${locked ? 'disabled' : ''}><b>${c.name}</b><span>${c.title}</span><small>${locked ? 'Verrouillé · ' + (c.unlock === 'seals:3' ? '3 sceaux' : c.unlock === 'seals:6' ? '6 sceaux' : 'histoire') : c.blurb}</small></button>`; }).join('');
     const gear = ['lame', 'armure', 'bottes'].map((k) => { const t = G.pl.gear[k] || 0, ti = GEAR[k].tiers[t];
@@ -63,7 +74,7 @@ export function panelHTML(kind, ctx) {
     return `<h2>設定</h2><div class="h2sub">Paramètres</div>
       <div class="row"><span class="lab">Qualité graphique</span><div class="opts">${['basse', 'moyenne', 'haute'].map(q => o('quality', q, QNAMES[q], st.quality === q)).join('')}</div></div>
       <div class="row"><span class="lab">Contraste</span><div class="opts">${o('contrast', 'normal', 'Normal', (st.contrast || 'normal') === 'normal')}${o('contrast', 'fort', 'Fort', st.contrast === 'fort')}</div></div>
-      <div class="row"><span class="lab">Netteté</span>${rng('sharp', st.sharpness ?? 0.35, 0, 1, 0.05)}</div>
+      <div class="row"><span class="lab">Netteté</span>${rng('sharp', st.sharpness ?? 0, 0, 1, 0.05)}</div>
       <div class="row"><span class="lab">Résolution de rendu</span>${rng('res', st.res, 0.5, 1, 0.05)}</div>
       <div class="row"><span class="lab">Images par seconde</span><div class="opts">${[[30, '30'], [60, '60'], [0, 'Libre']].map(([v, l]) => o('fps', v, l, st.fpsCap === v)).join('')}</div></div>
       <div class="row"><span class="lab">Sensibilité de la caméra</span>${rng('sens', st.sens, 0.3, 2.5, 0.05)}</div>
@@ -75,6 +86,18 @@ export function panelHTML(kind, ctx) {
       <div class="row"><span class="lab">Sous-titres</span><div class="opts">${o('sub', 1, 'Oui', st.sub)}${o('sub', 0, 'Non', !st.sub)}</div></div>
       <div class="row"><span class="lab">Langue</span><div class="opts"><button class="opt on">Français</button></div></div>
       <div class="row"><span class="lab">Interface en jeu</span><div class="opts">${o('hud', 1, 'Visible', st.hud)}${o('hud', 0, 'Masquée', !st.hud)}</div></div>
+      <div class="row"><span class="lab">Champ de vision</span>${rng('fov', st.fov ?? 60, 50, 80, 1)}</div>
+      <h3 style="margin:26px 0 12px;font-size:12px;letter-spacing:.3em;color:var(--gold)">CINÉMATIQUES ET AUTOMATISATION</h3>
+      <div class="row"><span class="lab">Scènes automatiques</span><div class="opts">${o('autocine', 1, 'Oui', st.autoCine !== false)}${o('autocine', 0, 'Non', st.autoCine === false)}</div></div>
+      <div class="row"><span class="lab">Rythme des rencontres</span><div class="opts">${o('cinefreq', 0.6, 'Calme', st.cineFreq === 0.6)}${o('cinefreq', 1, 'Normale', st.cineFreq === 1 || st.cineFreq === undefined)}${o('cinefreq', 1.6, 'Vivante', st.cineFreq === 1.6)}</div></div>
+      <div class="row"><span class="lab">Réparation en temps réel</span><div class="opts">${o('guardian', 1, 'Active', st.guardian !== false)}${o('guardian', 0, 'Inactive', st.guardian === false)}</div></div>
+      <div class="h2sub" style="margin-top:6px">Le gardien surveille la fluidité, les positions impossibles et le contexte graphique. En cas de chute de framerate, il allège bloom puis résolution, sans interrompre la partie.</div>
+      <h3 style="margin:26px 0 12px;font-size:12px;letter-spacing:.3em;color:var(--gold)">VITRINE DES PERSONNAGES</h3>
+      <div class="h2sub" style="margin-bottom:10px">La caméra tourne autour du combattant. Les boutons jouent les animations en direct.</div>
+      <div class="showrow">
+        <button data-show="orbit">Vue d'ensemble</button><button data-show="face">Visage</button><button data-show="outfit">Tenue</button>
+        <button data-show="talk">Dialogue</button><button data-show="bow">Salut</button><button data-show="attack">Coup de pied</button><button data-show="sit">Assis</button><button data-show="exit">Quitter</button>
+      </div>
       <h3 style="margin:26px 0 12px;font-size:12px;letter-spacing:.3em;color:var(--gold)">COMMANDES</h3>
       <div class="keys"><b>ZQSD · flèches</b><span>se déplacer</span><b>Souris</b><span>caméra (clic pour la capturer, Échap pour la libérer)</span><b>Maj</b><span>courir</span><b>Alt · C</b><span>marcher</span><b>Espace</b><span>sauter, esquiver en combat</span><b>Clic gauche</b><span>attaque rapide (enchaînement)</span><b>Clic droit</b><span>attaque lourde</span><b>F</b><span>garde ; juste avant l'impact : parade</span><b>Q</b><span>technique (50 d'énergie)</span><b>R</b><span>ultime (100 d'énergie)</span><b>Tab · clic molette</b><span>verrouiller une cible</span><b>E</b><span>interagir, parler</span><b>T</b><span>discuter librement avec un habitant</span><b>Espace · Ctrl</b><span>nager en surface · plonger (surveille ton souffle)</span><b>1 · 2</b><span>onigiri · thé</span><b>M · J · I · K</b><span>carte · journal · inventaire · compétences</span><b>Molette</b><span>distance de la caméra</span><b>Échap</b><span>pause</span></div>
       <div class="h2sub" style="margin-top:14px">Les touches suivent la position physique : ZQSD sur un clavier AZERTY, WASD sur un clavier QWERTY.</div>
@@ -108,9 +131,12 @@ export function pauseTab(tab) {
     if (!ids.length) h += '<p class="qd" style="color:var(--mute)">Aucune quête pour le moment.</p>';
     for (const id of ['main1', ...ids.filter(i => i !== 'main1')]) { const q = ST.quests[id]; if (!q) continue; const Q = QUESTS[id], s = curStep(id);
       h += `<div class="q ${q.done ? 'done' : ''}"><div class="qk">${Q.kind}${ST.track === id ? ' · suivie' : ''}</div><div class="qt">${Q.title}</div><div class="qd">${q.done ? 'Terminée.' : s.text + (s.progress ? ' — ' + s.progress() : '')}</div>${!q.done && ST.track !== id ? `<button data-track="${id}">Suivre cette quête</button>` : ''}</div>`; }
+    const views = Object.values(ST.views || {});
+    h += `<h3 style="margin-top:26px">Carnet de route</h3><div class="q"><div class="qk">Points de vue · ${views.length} / 30</div><div class="qt">${views.length ? views.slice(-6).join('<br>') : 'Aucun encore. Cherche les petits blocs de pierre sur les hauteurs.'}</div></div>`;
     h += `<h3 style="margin-top:26px">Les dix sceaux · ${sealsCount(ST.seals)} / 10</h3><div class="seals">${REGIONS.map(r => `<span class="${ST.seals[r.id] ? 'on' : ''}"><b>${r.kanji}</b>${r.name}</span>`).join('')}</div>`;
     const sc = Object.keys(ST.scrolls).length; h += `<h3 style="margin-top:26px">Rouleaux · ${sc} / 5</h3>`;
     for (const it of W.interact.filter(i => i.kind === 'rouleau' && ST.scrolls[i.id])) h += `<div class="q"><div class="qt">${it.lore.title}</div><div class="qd">${it.lore.text}</div></div>`;
+    h += '<div style="margin-top:28px">' + journalHTML() + '</div>';
     c.innerHTML = h;
   } else if (tab === 'map') {
     c.innerHTML = '<h3>Carte des dix vallées</h3><div id="bigmap"><canvas id="bigc" width="1024" height="1024"></canvas></div><p class="qd" style="color:var(--mute);margin-top:10px">Les zones sombres n\'ont pas encore été explorées. Or : objectif suivi.</p>';
@@ -119,6 +145,11 @@ export function pauseTab(tab) {
     const pl = G.pl; let h = `<h3>Inventaire · ${pl.ryo} ryo</h3>`;
     const ks = Object.keys(pl.inv).filter(k => pl.inv[k] > 0); if (!ks.length) h += '<p class="qd" style="color:var(--mute)">Rien pour le moment.</p>';
     for (const k of ks) { const it = ITEMS[k]; h += `<div class="item"><div><div class="nm">${it.name} × ${pl.inv[k]}</div><div class="ds">${it.text}</div></div>${it.quest ? '' : `<button data-use="${k}">Utiliser</button>`}</div>`; }
+    const matsOwned = Object.entries(pl.mats || {}).filter(([, v]) => v > 0);
+    h += '<h3 style="margin-top:26px">Matériaux de forge</h3>' + (matsOwned.length
+      ? matsOwned.map(([k, v]) => `<div class="item"><div><div class="nm">${(MATS[k] && MATS[k].name) || ITEMS[k]?.name || k} × ${v}</div><div class="ds">${(MATS[k] && MATS[k].text) || ITEMS[k]?.text || ''}</div></div></div>`).join('')
+      : '<p class="qd" style="color:var(--mute)">Aucun. Les lueurs des vallées, le butin des rônin et l\'étal de Gonbei en donnent.</p>')
+      + `<div class="h2sub" style="margin-top:8px">Lame actuelle : ${bladeName(pl)} · change-la dans l\'onglet Forge.</div>`;
     h += '<h3 style="margin-top:26px">Équipement</h3>' + ['lame', 'armure', 'bottes'].map((k) => { const t = pl.gear[k] || 0, ti = GEAR[k].tiers[t]; return `<div class="item"><div><div class="nm">${GEAR[k].label} · ${ti.name}</div><div class="ds">${ti.text}</div></div><span class="tag">${t + 1} / ${GEAR[k].tiers.length}</span></div>`; }).join('') + `<div class="item"><div><div class="nm">Tenue : ${OUTFITS[pl.look.outfit].name.split(' (')[0]}</div><div class="ds">Combattant : ${CHARS[pl.char]?.name || 'Sora'} · change de tenue dans l'onglet Personnage.</div></div></div>`;
     c.innerHTML = h;
   } else if (tab === 'skills') {
@@ -127,6 +158,35 @@ export function pauseTab(tab) {
     h += `<div class="skill ${pl.ult ? 'own' : ''}"><div><div class="nm">Renaissance de l'ombre ${pl.ult ? '· acquise' : '· histoire'}</div><div class="ds">Ultime (R). Le temps se suspend, la lame frappe tout autour. 100 d'énergie.</div></div></div>`;
     for (const [k, s] of Object.entries(SKILLS)) h += `<div class="skill ${pl.skills[k] ? 'own' : ''}"><div><div class="nm">${s.name} · ${s.cost} pt${s.cost > 1 ? 's' : ''}</div><div class="ds">${s.text}</div></div>${pl.skills[k] ? '<span class="ds">acquise</span>' : `<button data-skill="${k}" ${pl.sp < s.cost ? 'disabled style="opacity:.4"' : ''}>Apprendre</button>`}</div>`;
     c.innerHTML = h;
+  } else if (tab === 'postures') {
+    const list = unlockedPostures(), cur = postureIdOf(G.pl);
+    let h = '<h3>Postures de combat</h3><p class="qd" style="color:var(--mute);margin-bottom:14px">Molette en combat pour changer. Chaque posture modifie les dégâts, la cadence des coups et la garde.</p>';
+    for (const id of list) { const p = POSTURES[id]; h += `<div class="item"><div><div class="nm">${p.kanji} ${p.name}${id === cur ? ' · active' : ''}</div><div class="ds">${p.note}</div></div>${id === cur ? '<span class="tag">active</span>' : `<button data-posture="${id}">Adopter</button>`}</div>`; }
+    const missing = 10 - list.length;
+    if (missing > 0) h += `<p class="qd" style="color:var(--mute);margin-top:12px">${missing} posture${missing > 1 ? 's' : ''} encore scellée${missing > 1 ? 's' : ''} : bats les maîtres des autres dojos.</p>`;
+    c.innerHTML = h;
+  } else if (tab === 'duels') {
+    const reg = G.region || REGIONS[0], b = board(reg.id);
+    let h = `<h3>Duels d'honneur · ${reg.name}</h3><p class="qd" style="color:var(--mute);margin-bottom:14px">${rankOf(reg.id)} / 10 lames vaincues. Refuser un duel ne coûte rien.</p>`;
+    for (const d of b) h += `<div class="item"><div><div class="nm">${d.i + 1}. ${d.name}</div><div class="ds">${d.hp} PV · ${d.ryo} ryo</div></div>${d.done ? '<span class="tag">vaincu</span>' : `<button data-duel="${d.i}">Défier</button>`}</div>`;
+    c.innerHTML = h;
+  } else if (tab === 'forge') {
+    c.innerHTML = forgeHTML();
+  } else if (tab === 'maison') {
+    c.innerHTML = houseHTML();
+  } else if (tab === 'defis') {
+    let h = '<h3>Défis de maître</h3><p class="qd" style="color:var(--mute);margin-bottom:14px">Trois défis par dojo, jugés pendant le duel contre le maître.</p>';
+    for (const reg of REGIONS) {
+      const l = listOf(reg.id), n = l.filter(d => d.done).length;
+      h += `<div class="q"><div class="qk">${reg.name} · ${n} / 3</div><div class="qt">${l.map(d => (d.done ? '✓ ' : '· ') + d.label).join('<br>')}</div></div>`;
+    }
+    c.innerHTML = h;
+  } else if (tab === 'album') {
+    c.innerHTML = albumHTML();
+  } else if (tab === 'lettres') {
+    c.innerHTML = lettersHTML();
+  } else if (tab === 'souvenirs') {
+    c.innerHTML = memoriesHTML();
   } else if (tab === 'look') { c.innerHTML = panelHTML('perso', 'pause').replace(/<button class="back"[^>]*>Retour<\/button>/, ''); }
   else if (tab === 'settings') { c.innerHTML = panelHTML('settings', 'pause').replace(/<button class="back"[^>]*>Retour<\/button>/, ''); }
 }
@@ -135,8 +195,9 @@ export function pauseTab(tab) {
 function worldToMap(x, z, S) { return [(x + MAP_SIZE / 2) / MAP_SIZE * S, (z + MAP_SIZE / 2) / MAP_SIZE * S]; }
 export function drawBigMap(cv) {
   const g = cv.getContext('2d'), S = cv.width; g.drawImage(W.mapCanvas, 0, 0, S, S);
-  const cs = S / 64; g.fillStyle = 'rgba(8,8,10,0.86)';
-  for (let z = 0; z < 64; z++) for (let x = 0; x < 64; x++) if (!ST.fog[z * 64 + x]) g.fillRect(x * cs - 0.5, z * cs - 0.5, cs + 1, cs + 1);
+  /* teinte papier : la carte se lit comme une estampe, pas comme un plan coloré */
+  g.save(); g.globalCompositeOperation = 'multiply'; g.fillStyle = '#e9dcc2'; g.fillRect(0, 0, S, S); g.restore();
+  inkFog(g, S);
   g.font = '600 18px "Zen Kaku Gothic New"'; g.textAlign = 'center';
   for (const p of W.pois) { if (!ST.disc[p.id]) continue; const [x, y] = worldToMap(p.x, p.z, S); g.fillStyle = '#141210'; g.beginPath(); g.arc(x, y, 7, 0, 7); g.fill(); g.fillStyle = '#f2ede4'; g.beginPath(); g.arc(x, y, 4, 0, 7); g.fill();
     g.fillStyle = 'rgba(10,10,12,.75)'; const w = g.measureText(p.name).width; g.fillRect(x - w / 2 - 6, y - 34, w + 12, 22); g.fillStyle = '#f2ede4'; g.fillText(p.name, x, y - 17); }
@@ -163,7 +224,10 @@ function project(v) { _p.copy(v).project(G.camera); return { x: (_p.x * 0.5 + 0.
 let compassBuilt = false, miniT = 0;
 export function hudUpdate(dt, inter) {
   const show = (G.mode === 'play') && G.settings.hud;
-  $('hud').classList.toggle('hide', !(G.mode === 'play' || G.mode === 'dialog') || !G.settings.hud);
+  /* Un panneau ouvert (personnage, inventaire, pause) ne doit pas laisser la
+     boussole et les barres par-dessus : le texte se superposait au menu. */
+  const panelOn = $('panel') && !$('panel').classList.contains('hide');
+  $('hud').classList.toggle('hide', panelOn || !(G.mode === 'play' || G.mode === 'dialog') || !G.settings.hud);
   if (!show && G.mode !== 'dialog') return;
   const pl = G.pl;
   /* boussole */
@@ -192,17 +256,32 @@ export function hudUpdate(dt, inter) {
   $('ox').classList.toggle('hide', !pl.inWater);
   $('oxb').style.width = Math.max(0, pl.oxygen) + '%';
   $('oxb').classList.toggle('low', pl.oxygen < 30);
+  /* jauge de calme : une barre fine au-dessus des barres de vie */
+  if (!UI.calmEl) {
+    const d = document.createElement('div');
+    d.style.cssText = 'position:absolute;left:34px;bottom:112px;width:172px;height:3px;border-radius:2px;background:rgba(242,237,228,.16);opacity:0;transition:opacity .35s';
+    d.innerHTML = '<i style="display:block;height:100%;width:0;border-radius:2px;background:#c9a45c;transition:width .12s"></i>';
+    $('hud').appendChild(d); UI.calmEl = d;
+  }
+  const cb = UI.calmEl.firstChild, boosting = CALM.boost > 0;
+  cb.style.width = (boosting ? 100 : CALM.v) + '%';
+  cb.style.background = boosting ? '#fff3d6' : '#c9a45c';
+  UI.calmEl.style.opacity = (CALM.v > 0.5 || boosting) ? '1' : '0';
   $('uw').classList.toggle('on', !!W.underwater);
   miniT -= dt; if (miniT < 0) { miniT = 0.08; drawMini(); }
   /* invite d'interaction : on rend la discussion libre visible, pas seulement dans l'aide */
-  let prompt = inter ? inter.label : '';
+  let prompt = inter ? inter.label : '', kbd = 'E';
   if (inter && inter.npc) prompt += '   ·   T discussion libre';
   if (!inter && G.mode === 'play') {
     let near = null, nd = 3.4;
     for (const n of G.npcs) if (n.talkable && n.actor.root.visible && !n.duel) { const d = Math.hypot(n.pos.x - pl.pos.x, n.pos.z - pl.pos.z); if (d < nd) { nd = d; near = n; } }
-    if (near) prompt = 'T · Discuter librement avec ' + near.name;
+    if (near) { prompt = 'Discuter librement avec ' + near.name; kbd = 'T'; }
   }
-  if (prompt && G.mode === 'play') { $('prompt').classList.remove('hide'); $('promptt').textContent = prompt; } else $('prompt').classList.add('hide');
+  if (prompt && G.mode === 'play') {
+    if (!UI.promptK) UI.promptK = $('prompt').querySelector('kbd');
+    if (UI.promptK && UI.promptK.textContent !== kbd) UI.promptK.textContent = kbd;
+    $('prompt').classList.remove('hide'); $('promptt').textContent = prompt;
+  } else $('prompt').classList.add('hide');
   /* cible verrouillée, combo */
   const L = pl.lock; $('lockbar').classList.toggle('hide', !L); if (L) { $('lockn').textContent = L.name; $('lockh').style.width = Math.max(0, L.hp / L.hpMax * 100) + '%'; const p = project(_p.set(L.pos.x, L.pos.y + 1.1, L.pos.z)); const r = $('reticle'); r.classList.toggle('hide', !p.ok); r.style.left = p.x + 'px'; r.style.top = p.y + 'px'; } else $('reticle').classList.add('hide');
   $('combo').classList.toggle('hide', !(pl.comboT > 0 && pl.combo > 1)); $('combon').textContent = pl.combo;
@@ -216,7 +295,20 @@ export function hudUpdate(dt, inter) {
   for (let i = UI.bubbles.length - 1; i >= 0; i--) { const b = UI.bubbles[i]; b.t -= dt; if (b.t <= 0) { b.el.remove(); UI.bubbles.splice(i, 1); continue; } const p = project(_p.set(b.n.pos.x, b.n.pos.y + 2.1 * b.n.actor.o.scale, b.n.pos.z)); b.el.style.left = p.x + 'px'; b.el.style.top = p.y + 'px'; b.el.style.display = p.ok ? '' : 'none'; }
   if (UI.helpT > 0) { UI.helpT -= dt; if (UI.helpT <= 0) $('help').classList.add('hide'); }
 }
-export function showHelp(html, t = 26) { $('help').innerHTML = html; $('help').classList.remove('hide'); UI.helpT = t; }
+/* L'aide reste discrète : elle se ferme à la première touche utile et ne
+   squatte plus le centre de l'écran pendant 46 secondes. */
+export function showHelp(html, t = 26) {
+  $('help').innerHTML = html; $('help').classList.remove('hide');
+  UI.helpT = Math.min(t, 18);
+  if (UI.helpKey) return;
+  UI.helpKey = true;
+  const off = (e) => {
+    if (e.type === 'keydown' && /^(Shift|Control|Alt|Meta|Tab|Escape)$/.test(e.key)) return;
+    if (UI.helpT > 0) UI.helpT = 0.15;
+    removeEventListener('keydown', off); removeEventListener('pointerdown', off);
+  };
+  addEventListener('keydown', off); addEventListener('pointerdown', off);
+}
 
 /* ---------- dialogue ---------- */
 G.on('dialog', () => {
@@ -225,7 +317,7 @@ G.on('dialog', () => {
   const line = d.lines[d.i]; $('dwho').textContent = line.who; $('dch').innerHTML = '';
   const free = !!d.free;
   $('dfree').classList.toggle('hide', !free);
-  $('dmore').textContent = free ? 'Entrée pour envoyer · ÉCHAP pour quitter' : 'E · ESPACE · CLIC';
+  $('dmore').textContent = free ? 'Entrée pour envoyer · ÉCHAP pour quitter' : (d.auto ? 'CINÉMATIQUE AUTOMATIQUE · clic pour accélérer' : 'E · ESPACE · CLIC');
   if (free) { $('dinput').placeholder = `Parler à ${d.npc ? d.npc.name : '…'}…`; $('dinput').focus(); setTimeout(() => { if (ST.dialog?.free) $('dinput').focus(); }, 40); }
   if (d.i === d.lines.length - 1 && d.choices) d.choices.forEach((c, i) => { const b = document.createElement('button'); b.textContent = `${i + 1}.  ${c.t}`; b.onclick = (ev) => { ev.stopPropagation(); S.ui(); dialogNext(i); }; $('dch').appendChild(b); });
 });

@@ -30,9 +30,17 @@ export function music(key) {
   if (A.track === key) return; A.track = key; const src = TRACKS[key]; if (!src) return;
   const old = A.els[A.cur]; A.cur = 1 - A.cur;
   const el = new Audio(src); el.loop = true; el.preload = 'auto'; el._v = 0; el.volume = 0; A.els[A.cur] = el;
-  el.play().catch(() => {});
+  /* Piste absente ou illisible : une ligne claire, et le jeu continue en
+     silence. Le refus d'autoplay avant le premier clic n'est pas une erreur. */
+  /* Un vrai fichier manquant garde son adresse ; couper une piste en fin de
+     fondu (src = '') déclenche aussi « error » et ne doit rien signaler. */
+  el.addEventListener('error', () => { if (el.getAttribute('src')) console.warn('[audio] piste introuvable ou illisible :', src); }, { once: true });
+  el.play().catch((e) => { if (e && e.name !== 'NotAllowedError') console.warn('[audio] lecture impossible :', src, e.message); });
   const t0 = performance.now();
-  const step = () => { const u = Math.min(1, (performance.now() - t0) / 2200); el._v = u; if (old) old._v = 1 - u; applyVolumes(); if (u < 1) requestAnimationFrame(step); else if (old) { old.pause(); old.src = ''; } };
+  /* Fondu piloté par minuterie, pas par requestAnimationFrame : en arrière-plan
+     (ou fenêtre non dessinée) le rAF est suspendu et le fondu ne finissait
+     jamais — l'ancienne piste restait audible, la nouvelle muette. */
+  const step = () => { const u = Math.min(1, (performance.now() - t0) / 2200); el._v = u; if (old) old._v = 1 - u; applyVolumes(); if (u < 1) setTimeout(step, 40); else if (old) { old.pause(); old.src = ''; } };
   step();
 }
 export function musicStop() { for (const e of A.els) if (e) { e.pause(); } A.track = null; }

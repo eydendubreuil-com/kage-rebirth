@@ -1,14 +1,19 @@
 /* KAGE: REBIRTH — cœur du jeu : contrôles, caméra, déplacements, combat, ennemis, habitants */
 import * as THREE from 'three';
-import { W, groundAt, terrainH, inWater, waterInfo, roadDist, MAP } from './world.js';
-import { Actor, MOVES, Cat, OUTFITS } from './actor.js';
-import { CHARS, GEAR, regionOf } from './regions.js';
-import { S } from './audio.js';
-import { clamp, lerp, damp, dampAngle, angDiff, rr, R, T } from './util.js';
+import { W, groundAt, terrainH, inWater, waterInfo, roadDist, MAP } from './world.js?v=20261221';
+import { Actor, MOVES, Cat, OUTFITS } from './actor.js?v=20261221';
+import { CHARS, GEAR, regionOf } from './regions.js?v=20261221';
+import { lookOf } from './data/characters.js?v=20261221';
+import { S } from './audio.js?v=20261221';
+import { clamp, lerp, damp, dampAngle, angDiff, rr, R, T } from './util.js?v=20261221';
+import { POSTURES, postureData, postureMul, cyclePosture, setPosture, postureTick } from './combat-postures.js?v=20261221';
+import { CALM, calmAdd, calmTick, calmDmg } from './combat-calme.js?v=20261221';
+import { updateAllies, combinedReady, fireCombined } from './combat-allies.js?v=20261221';
+import { bladeBonus } from './forge.js?v=20261221';
 
 export const G = {
   mode: 'boot', ts: 1, hitstop: 0, slow: { t: 0, scale: 1 }, keys: {}, mouse: { l: false, r: false }, taps: {}, locked: false,
-  settings: { sens: 1, invertY: false, quality: 'moyenne', res: 1, fpsCap: 0, sub: true, hud: true, contrast: 'normal', sharpness: 0.35 },
+  settings: { sens: 1, invertY: false, quality: 'moyenne', res: 1, fpsCap: 0, sub: true, hud: true, contrast: 'normal', sharpness: 0.12, autoCine: true, cineFreq: 1, guardian: true, grain: false, fov: 60 },
   enemies: [], npcs: [], cats: [], fx: [], listeners: {}, combatT: 0, dummiesHit: 0, msg: [], cam: null, camOverride: null, training: false,
   on(n, f) { (this.listeners[n] = this.listeners[n] || []).push(f); }, emit(n, d) { for (const f of this.listeners[n] || []) f(d); },
   secretBuf: '', konami: [], lastSecret: '', zone: null,
@@ -40,7 +45,10 @@ export function initInput(canvas) {
   addEventListener('keyup', (e) => { k[e.code] = false; });
   addEventListener('blur', () => { for (const c in k) k[c] = false; G.mouse.l = G.mouse.r = false; });
   canvas.addEventListener('mousedown', (e) => {
-    if (G.mode === 'play' && !G.locked) { canvas.requestPointerLock?.(); }
+    /* Le verrouillage de souris n'est pas toujours autorisé (aperçu en iframe,
+       fenêtre non focalisée) : il refusait en levant une exception à chaque
+       clic. On l'ignore silencieusement, la caméra reste utilisable au clic droit. */
+    if (G.mode === 'play' && !G.locked) { try { const p = canvas.requestPointerLock && canvas.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } catch (err) {} }
     if (e.button === 0) { G.mouse.l = true; G.taps.LMB = true; } if (e.button === 2) { G.mouse.r = true; G.taps.RMB = true; } if (e.button === 1) { G.taps.MMB = true; e.preventDefault(); }
   });
   addEventListener('mouseup', (e) => { if (e.button === 0) G.mouse.l = false; if (e.button === 2) G.mouse.r = false; });
@@ -50,7 +58,11 @@ export function initInput(canvas) {
     const drag = !G.locked && (e.buttons & 4);
     if (G.locked || drag) { G.cam.yaw -= e.movementX * 0.0024 * G.settings.sens; G.cam.pitch = clamp(G.cam.pitch + e.movementY * 0.0021 * G.settings.sens * (G.settings.invertY ? -1 : 1), -0.55, 1.1); }
   });
-  canvas.addEventListener('wheel', (e) => { if (G.cam) G.cam.want = clamp(G.cam.want + Math.sign(e.deltaY) * 0.4, 2.2, 7); }, { passive: true });
+  canvas.addEventListener('wheel', (e) => {
+    /* En combat, la molette change de posture ; sinon elle règle la caméra. */
+    if (G.pl && (G.combatT > 0 || G.pl.lock) && !G.pl.action) { cyclePosture(Math.sign(e.deltaY) || 1); return; }
+    if (G.cam) G.cam.want = clamp(G.cam.want + Math.sign(e.deltaY) * 0.4, 2.2, 7);
+  }, { passive: true });
   /* la souris n'est jamais retenue : ÉCHAP la libère toujours et met le jeu en pause */
   document.addEventListener('pointerlockchange', () => { G.locked = document.pointerLockElement === canvas; if (!G.locked && G.mode === 'play') G.emit('pause'); });
 }
@@ -146,7 +158,7 @@ class Fighter {
   constructor(actor, x, z) {
     this.actor = actor; this.pos = V(x, groundAt(x, z).h, z); this.vel = V(); this.yaw = 0; this.vy = 0; this.onGround = true;
     this.hpMax = 100; this.hp = 100; this.action = null; this.hurtT = 0; this.downT = 0; this.dashT = 0; this.landT = 0; this.block = 0; this.blockHeld = false; this.parryT = 9; this.stagger = 0;
-    this.speed = 0; this.surf = 'herbe'; this.stepPh = 0; this.dead = false; this.radius = 0.38; this.inv = 0;
+    this.speed = 0; this.surf = 'herbe'; this.stepPh = 0; this.dead = false; this.radius = 0.38; this.iframe = 0;
   }
   facing() { return V(Math.sin(this.yaw), 0, Math.cos(this.yaw)); }
   busy() { return this.action || this.hurtT > 0 || this.downT > 0 || this.dashT > 0 || this.dead; }
@@ -173,13 +185,13 @@ export function createPlayer(scene, look) {
   const actor = new Actor(scene, Object.assign({ outfit: 'encre', hair: 'chignon', skin: 0, scarf: true, band: true }, C.look, look || {}));
   const pl = new Fighter(actor, W.spawn.x, W.spawn.z);
   Object.assign(pl, { en: 30, level: 1, xp: 0, sp: 0, skills: {}, ryo: 40, inv: { onigiri: 2, the: 1 }, lock: null, drawnT: 0, climb: null, climbPh: 0, combo: 0, comboT: 0, special: false, ult: false, dashCD: 0, isPlayer: true, look: actor.o,
-    char: 'sora', gear: { lame: 0, armure: 0, bottes: 0 }, blessings: 0, buffs: {}, oxygen: 100, inWater: false, submerged: false, swim: 0, unlockChars: { sora: true } });
+    char: 'sora', gear: { lame: 0, armure: 0, bottes: 0 }, blessings: 0, buffs: {}, oxygen: 100, inWater: false, submerged: false, swim: 0, unlockChars: { sora: true }, posture: 'vent', posturePop: 0 });
   pl.yaw = Math.PI;
   G.pl = pl; return pl;
 }
 export const charOf = (pl) => CHARS[pl.char] || CHARS.sora;
 export const gearOf = (pl, k) => GEAR[k].tiers[Math.min(GEAR[k].tiers.length - 1, (pl.gear && pl.gear[k]) || 0)];
-export function dmgMul(pl) { return 1 + (pl.level - 1) * 0.06 + (gearOf(pl, 'lame').dmg - 1) + (charOf(pl).dmg - 1) + (pl.buffs?.might ? 0.5 : 0); }
+export function dmgMul(pl) { return (1 + (pl.level - 1) * 0.06 + (gearOf(pl, 'lame').dmg - 1) + (charOf(pl).dmg - 1) + (pl.buffs?.might ? 0.5 : 0)) * postureMul(pl, 'dmg') * calmDmg() * (1 + bladeBonus(pl, 'dmg')); }
 export function speedMul(pl) { return charOf(pl).speed * gearOf(pl, 'bottes').speed * (pl.buffs?.speed ? 2 : 1); }
 export function enMul(pl) { return charOf(pl).en; }
 export function hpMaxOf(pl) { return Math.round((100 + (pl.level - 1) * 10 + (pl.skills?.vitalite ? 25 : 0) + gearOf(pl, 'armure').hp + (pl.blessings || 0) * 5) * charOf(pl).hp); }
@@ -199,9 +211,23 @@ function playerUpdate(dt, rdt) {
   const canMove = G.mode === 'play';
   let ix = 0, iz = 0;
   if (canMove) { if (k.KeyW || k.ArrowUp) iz += 1; if (k.KeyS || k.ArrowDown) iz -= 1; if (k.KeyA || k.ArrowLeft) ix -= 1; if (k.KeyD || k.ArrowRight) ix += 1; }
-  const il = Math.hypot(ix, iz); if (il > 1) { ix /= il; iz /= il; }
+  let il = Math.hypot(ix, iz); if (il > 1) { ix /= il; iz /= il; il = 1; }
+  const manual = il > 0.05;
   const fwd = V(Math.sin(cam.yaw), 0, Math.cos(cam.yaw)), right = V(-Math.cos(cam.yaw), 0, Math.sin(cam.yaw));
   const want = V().addScaledVector(fwd, iz).addScaledVector(right, ix);
+  /* Un habitant peut prendre la main : le joueur le suit sans toucher au clavier.
+     La moindre touche de déplacement rend immédiatement le contrôle. */
+  G.autoFollowing = false;
+  if (canMove && G.followNpc && !manual && !pl.action) {
+    const n = G.followNpc;
+    if (!n || !n.actor.root.visible || n.hidden || n.duel || n.away) G.followNpc = null;
+    else {
+      const dx = n.pos.x - pl.pos.x, dz = n.pos.z - pl.pos.z, d = Math.hypot(dx, dz);
+      if (d > 2.2 && d < 18) { want.set(dx / d, 0, dz / d); il = 1; G.autoFollowing = true; }
+      else if (d <= 2.2) G.autoFollowing = true;
+    }
+  }
+  if (manual) G.followNpc = null;
   const fighting = inCombat(); if (fighting) G.combatT = 4; else G.combatT -= dt;
   /* eau : nage, apnée, noyade */
   const wi = waterInfo(pl.pos.x, pl.pos.z);
@@ -212,7 +238,7 @@ function playerUpdate(dt, rdt) {
   if (pl.inWater && !wasWet) { S.splash(); ring(V(pl.pos.x, wy + 0.04, pl.pos.z), '#cfe4ea', 1.4); notify('Tu nages. Espace pour remonter, Ctrl ou C pour plonger.', 'place'); sparks(V(pl.pos.x, wy + 0.05, pl.pos.z), 18, '#d8eef4', 3); }
   else if (!pl.inWater && wasWet) { S.splash(0.4); }
   pl.timers = pl.timers || 0;
-  for (const t of ['hurtT', 'downT', 'dashT', 'landT', 'inv', 'comboT', 'dashCD', 'stagger']) pl[t] = Math.max(0, pl[t] - dt);
+  for (const t of ['hurtT', 'downT', 'dashT', 'landT', 'iframe', 'comboT', 'dashCD', 'stagger']) pl[t] = Math.max(0, pl[t] - dt);
   if (pl.buffs) for (const b in pl.buffs) pl.buffs[b] = Math.max(0, pl.buffs[b] - dt);
   pl.parryT += dt;
 
@@ -248,7 +274,7 @@ function playerUpdate(dt, rdt) {
       const mv = MOVES[pl.action.move];
       /* un clic trop tôt est gardé en mémoire : l'enchaînement part dès que la fenêtre s'ouvre */
       if (atk && mv.next) pl.atkBuf = Math.min(3, (pl.atkBuf || 0) + 1);
-      if (pl.atkBuf > 0 && pl.action.t > mv.dur * 0.35 && mv.next && !pl.action.queued) { let nx = mv.next; if (nx === 'l4' && !pl.skills.quatrieme) nx = null; if (nx) pl.action.queued = nx; pl.atkBuf--; }
+      if (pl.atkBuf > 0 && pl.action.t > mv.dur * 0.35 && mv.next && !pl.action.queued) { let nx = mv.next; if (nx === 'l4' && !pl.skills.quatrieme) nx = null; if (nx === 'l5' && !pl.skills.cinquieme) nx = null; if (nx) pl.action.queued = nx; pl.atkBuf--; }
     } else if (pl.dashT <= 0 && !pl.blockHeld) {
       if (atk) { pl.atkBuf = 0; pl.start('l1'); faceTarget(pl); }
       else if (hv) { pl.start('heavy'); faceTarget(pl); }
@@ -269,7 +295,7 @@ function playerUpdate(dt, rdt) {
   const space = canMove && tap('Space');
   if (space && !pl.inWater) {
     if ((G.combatT > 0 || pl.lock) && pl.dashCD <= 0 && !pl.action && pl.downT <= 0) {
-      pl.dashT = 0.42; pl.inv = pl.skills.vent ? 0.42 : 0.32; pl.dashCD = pl.skills.vent ? 0.45 : 0.7;
+      pl.dashT = 0.42; pl.iframe = pl.skills.vent ? 0.42 : 0.32; pl.dashCD = pl.skills.vent ? 0.45 : 0.7;
       pl.dashDir = il > 0.1 ? want.clone().normalize() : pl.facing().multiplyScalar(-1); S.dash();
       for (const e of G.enemies) if (e.action && !e.dead && e.pos.distanceTo(pl.pos) < 3.2) { const mv = MOVES[e.action.move], u = e.action.t / mv.dur; if (u > mv.act[0] - 0.25 && u < mv.act[1]) { slowmo(0.3, 0.5); notify('Esquive parfaite', 'gold'); pl.en = Math.min(100, pl.en + 12); } }
     } else if (pl.onGround && !pl.action && pl.downT <= 0) { pl.vy = 7.2; pl.onGround = false; S.jump(); }
@@ -280,6 +306,7 @@ function playerUpdate(dt, rdt) {
   let spd = (stance ? 3.3 : (k.ShiftLeft || k.ShiftRight ? 7.6 : 4.7)) * speedMul(pl);
   if (pl.inWater) spd = (k.ShiftLeft || k.ShiftRight ? 3.9 : 2.7) * speedMul(pl);
   else if (k.AltLeft) spd = 1.8;
+  if (G.autoFollowing) spd = Math.max(spd, 5.4);
   if (pl.blockHeld) spd *= 0.45;
   const tv = want.clone().multiplyScalar(spd * (canMove ? 1 : 0));
   if (pl.action) { const mv = MOVES[pl.action.move], u = pl.action.t / mv.dur; tv.set(0, 0, 0);
@@ -288,6 +315,16 @@ function playerUpdate(dt, rdt) {
   if (pl.hurtT > 0 || pl.downT > 0) tv.copy(pl.vel).multiplyScalar(0.9);
   const acc = pl.inWater ? 5 : (pl.onGround ? (pl.action || pl.dashT > 0 ? 30 : 11) : 3);
   pl.vel.x = damp(pl.vel.x, tv.x, acc, dt); pl.vel.z = damp(pl.vel.z, tv.z, acc, dt);
+  /* Une falaise ne se grimpe pas : au-delà d'environ 55°, la vitesse glisse le
+     long du relief au lieu de le monter. Le décor (marches, terrasses, ponts)
+     n'est pas concerné : il ne fait pas partie du terrain. */
+  if (!pl.inWater && pl.onGround) {
+    const sp2 = Math.hypot(pl.vel.x, pl.vel.z);
+    if (sp2 > 0.2) {
+      const e = 1.2, ux = pl.vel.x / sp2, uz = pl.vel.z / sp2;
+      if ((terrainH(pl.pos.x + ux * e, pl.pos.z + uz * e) - terrainH(pl.pos.x, pl.pos.z)) / e > 1.45) { pl.vel.x *= 0.12; pl.vel.z *= 0.12; }
+    }
+  }
   moveBody(pl, pl.vel.x * dt, pl.vel.z * dt);
   for (const e of G.enemies) if (!e.dead) sep(pl, e, 0.8); for (const n of G.npcs) if (n.actor.root.visible) sep(pl, n, 0.7, true);
   collide(pl.pos, pl.radius, pl.pos.y);
@@ -331,7 +368,9 @@ function sep(a, b, d, soft) { const dx = a.pos.x - b.pos.x, dz = a.pos.z - b.pos
 /* avance d'une attaque, fenêtre de coup, enchaînement */
 function stepAction(f, dt) {
   if (!f.action) return;
-  const a = f.action, mv = MOVES[a.move]; a.t += dt;
+  const a = f.action, mv = MOVES[a.move];
+  /* La cadence de la posture accélère ou ralentit tout le geste, pas les dégâts. */
+  a.t += dt * (f.isPlayer ? postureMul(f, 'speed') * (1 + bladeBonus(f, 'speed')) : 1);
   const u = a.t / mv.dur;
   if (u >= mv.act[0] && u <= mv.act[1]) {
     if (mv.multi) { a.multiT -= dt; if (a.multiT <= 0) { a.multiT = (mv.act[1] - mv.act[0]) * mv.dur / mv.multi; a.hit.clear(); sparks(f.actor.tipWorld(V()), 6, '#f6c6d3', 3); } }
@@ -354,16 +393,18 @@ export function dummies() { return W.dummyFighters || []; }
 
 export function applyHit(att, tgt, mv, moveName) {
   if (tgt.isDummy) { tgt.shake = 0.35; tgt.hits++; S.hit(0.7); sparks(V(tgt.pos.x, tgt.pos.y + 1.6, tgt.pos.z), 10, '#e8d2a8', 4); G.emit('dummyHit', { d: tgt, move: moveName }); hitstop(0.05); return; }
-  if (tgt.inv > 0) return;
+  if (tgt.iframe > 0) return;
   const facingAtt = Math.abs(angDiff(tgt.yaw, Math.atan2(att.pos.x - tgt.pos.x, att.pos.z - tgt.pos.z))) < 1.3;
   const hp = tgt.isPlayer ? null : tgt;
-  if (tgt.block > 0.5 && facingAtt && !mv.unblockable && !tgt.busyAttack) {
-    const pw = tgt.isPlayer ? (G.pl.skills.garde ? 0.24 : 0.19) : 0.2;
+  /* Parade : le geste compte dès qu'il est lancé, même avant que la garde ne
+     soit levée (elle met deux images à monter). Hors fenêtre, il faut la garde. */
+  const pw = (tgt.isPlayer ? (G.pl.skills.garde ? 0.24 : 0.19) : 0.2) * (tgt.isPlayer ? postureMul(tgt, 'guard') * (1 + bladeBonus(tgt, 'guard')) : 1);
+  if ((tgt.block > 0.5 || tgt.parryT < pw) && facingAtt && !mv.unblockable && !tgt.busyAttack) {
     if (tgt.parryT < pw) {
       /* parade : l'attaquant est ouvert, le temps ralentit */
       att.action = null; att.stagger = 1.1; att.hurtT = 0.9; att.vel.copy(att.facing()).multiplyScalar(-4);
       S.parry(); sparks(att.actor.tipWorld(V()), 34, '#fff1c8', 9); ring(att.actor.tipWorld(V()), '#fff3d6', 1.2); hitstop(0.12); slowmo(0.25, 0.55); shake(0.25);
-      if (tgt.isPlayer) { G.pl.en = Math.min(100, G.pl.en + 20); G.pl.counter = 1.2; notify('PARADE', 'gold'); G.emit('parry', att); }
+      if (tgt.isPlayer) { G.pl.en = Math.min(100, G.pl.en + 20); G.pl.counter = 1.2; calmAdd(20); notify('PARADE', 'gold'); G.emit('parry', att); }
       return;
     }
     const chip = mv.dmg * (tgt.isPlayer && G.pl.skills.garde ? 0.08 : 0.15);
@@ -372,7 +413,19 @@ export function applyHit(att, tgt, mv, moveName) {
     return;
   }
   let dmg = mv.dmg;
-  if (att.isPlayer) { dmg *= dmgMul(att); if (att.counter > 0) { dmg *= 2; att.counter = 0; notify('CONTRE-ATTAQUE', 'gold'); } att.combo = att.comboT > 0 ? att.combo + 1 : 1; att.comboT = 2; att.en = Math.min(100, att.en + (att.skills.souffle ? 9 : 7)); }
+  if (att.isPlayer) { dmg *= dmgMul(att); if (att.counter > 0) { dmg *= 2; att.counter = 0; notify('CONTRE-ATTAQUE', 'gold'); } att.combo = att.comboT > 0 ? att.combo + 1 : 1; att.comboT = 2; att.en = Math.min(100, att.en + (att.skills.souffle ? 9 : 7));
+    /* effets propres à la posture */
+    const pd = postureData(att);
+    if (pd.back) { const behind = Math.abs(angDiff(tgt.yaw, Math.atan2(att.pos.x - tgt.pos.x, att.pos.z - tgt.pos.z))) > 1.9; if (behind) { dmg *= pd.back; notify(pd.name + ' · dans le dos ×' + pd.back, 'gold'); } }
+    if (pd.burn) tgt.burnT = Math.max(tgt.burnT || 0, pd.burn);
+    if (pd.heal) att.hp = Math.min(hpMaxOf(att), att.hp + pd.heal);
+    /* matériaux de la lame : brûlure, engourdissement, soin */
+    const bBurn = bladeBonus(att, 'burn'), bFreeze = bladeBonus(att, 'freeze'), bHeal = bladeBonus(att, 'heal');
+    if (bBurn) tgt.burnT = Math.max(tgt.burnT || 0, bBurn);
+    if (bFreeze) tgt.slowT = Math.max(tgt.slowT || 0, bFreeze);
+    if (bHeal) att.hp = Math.min(hpMaxOf(att), att.hp + bHeal);
+    if (combinedReady()) { const c = fireCombined(tgt); if (c) { dmg += 100; notify('ATTAQUE COMBINÉE · ' + c.name + ' — ' + c.line, 'gold'); } }
+  }
   if (tgt.isPlayer && tgt.buffs && tgt.buffs.god > 0) { notify('Bénédiction des kamis', 'gold'); return; }
   if (tgt.isPlayer && G.training) dmg *= 0.5;
   tgt.hp -= dmg; tgt.action = null; tgt.blockHeld = false;
@@ -393,7 +446,7 @@ function ultimate() {
   const pl = G.pl; pl.en = 0; S.ult(); G.emit('ultimate');
   const targets = G.enemies.filter(e => !e.dead && e.pos.distanceTo(pl.pos) < 10);
   G.ult = { t: 0, dur: 2.6, targets, done: false };
-  slowmo(0.08, 1.6); pl.inv = 3; pl.start('l4');
+  slowmo(0.08, 1.6); pl.iframe = 3; pl.start('l4');
 }
 function ultUpdate(rdt) {
   const u = G.ult; if (!u) return; u.t += rdt;
@@ -403,12 +456,12 @@ function ultUpdate(rdt) {
 
 /* ============================ ENNEMIS ============================ */
 const TYPES = {
-  ronin: { name: 'Rônin', hp: 70, speed: 3.6, block: 0.3, moves: ['e1', 'e1', 'l2'], look: { outfit: 'cendre', hair: 'chignon', kasa: true, mask: true, scarf: false, chains: false, hairColor: '#1a1612' }, xp: 30, ryo: [8, 16] },
-  brute: { name: 'Rônin colosse', hp: 140, speed: 2.7, block: 0.15, moves: ['e2', 'e1'], scale: 1.16, look: { outfit: 'foret', hair: 'court', kasa: true, mask: false, scarf: false, chains: false, beard: true }, xp: 55, ryo: [18, 30] },
-  scout: { name: 'Éclaireur', hp: 50, speed: 4.6, block: 0.2, dodge: 0.35, moves: ['e1', 'l1'], look: { outfit: 'encre', hair: 'capuche', mask: true, scarf: true, chains: false }, xp: 25, ryo: [6, 12] },
-  akira: { name: 'Akira', hp: 190, speed: 4.0, block: 0.45, dodge: 0.2, moves: ['l1', 'l2', 'l3', 'heavy'], combo: true, look: { outfit: 'indigo', hair: 'queue', band: true, scarf: false, chains: true, hairColor: '#1b1a1e' }, xp: 120, ryo: [0, 0], nonLethal: true },
-  sparring: { name: 'Partenaire d\'entraînement', hp: 120, speed: 3.4, block: 0.35, moves: ['e1', 'l2'], look: { outfit: 'sakura', hair: 'court', band: true, scarf: false, chains: false }, xp: 0, ryo: [0, 0], nonLethal: true },
-  oni: { name: 'Oni', hp: 320, speed: 3.2, block: 0.22, moves: ['e2', 'heavy'], scale: 1.45, look: { outfit: 'kuro', hair: 'court', horns: true, beard: true, mask: false, chains: false }, xp: 130, ryo: [45, 80] },
+  ronin: { name: 'Rônin', hp: 70, speed: 3.6, block: 0.3, moves: ['e1', 'e1', 'l2'], look: lookOf('ronin'), xp: 30, ryo: [8, 16] },
+  brute: { name: 'Rônin colosse', hp: 140, speed: 2.7, block: 0.15, moves: ['e2', 'e1'], scale: 1.16, look: { outfit: 'foret', hair: 'court', kasa: true, mask: false, scarf: false, chains: false, beard: true, model: 'sanzoku' }, xp: 55, ryo: [18, 30] },
+  scout: { name: 'Éclaireur', hp: 50, speed: 4.6, block: 0.2, dodge: 0.35, moves: ['e1', 'l1'], look: { outfit: 'encre', hair: 'capuche', mask: true, scarf: true, chains: false, model: 'wasureru' }, xp: 25, ryo: [6, 12] },
+  akira: { name: 'Akira', hp: 190, speed: 4.0, block: 0.45, dodge: 0.2, moves: ['l1', 'l2', 'l3', 'heavy'], combo: true, look: { outfit: 'indigo', hair: 'queue', band: true, scarf: false, chains: true, hairColor: '#1b1a1e', model: 'akira' }, xp: 120, ryo: [0, 0], nonLethal: true },
+  sparring: { name: 'Partenaire d\'entraînement', hp: 120, speed: 3.4, block: 0.35, moves: ['e1', 'l2'], look: { outfit: 'sakura', hair: 'court', band: true, scarf: false, chains: false, model: 'deshi' }, xp: 0, ryo: [0, 0], nonLethal: true },
+  oni: { name: 'Oni', hp: 320, speed: 3.2, block: 0.22, moves: ['e2', 'heavy'], scale: 1.45, look: { outfit: 'kuro', hair: 'court', horns: true, beard: true, mask: false, chains: false, model: 'kage' }, xp: 130, ryo: [45, 80] },
 };
 export function spawnEnemy(type, x, z, opts = {}) {
   const T0 = TYPES[type]; const actor = new Actor(G.scene, Object.assign({ scale: T0.scale || 1 }, T0.look, opts.look || {}));
@@ -442,13 +495,33 @@ function killEnemy(e, by) {
 }
 function enemyUpdate(e, dt) {
   const pl = G.pl, a = e.ai;
-  for (const t of ['hurtT', 'dashT', 'landT', 'inv', 'stagger']) e[t] = Math.max(0, e[t] - dt);
+  for (const t of ['hurtT', 'dashT', 'landT', 'iframe', 'stagger']) e[t] = Math.max(0, e[t] - dt);
+  /* brûlure de la posture du Feu */
+  if (e.burnT > 0) {
+    e.burnT -= dt; e.burnAcc = (e.burnAcc || 0) + dt;
+    if (e.burnAcc >= 0.5) { e.burnAcc = 0; e.hp -= 3; sparks(V(e.pos.x, e.pos.y + 1.1, e.pos.z), 5, '#ffae66', 3); if (e.hp <= 0) { killEnemy(e, G.pl); return; } }
+  }
   if (e.downT > 0 && e.downT < 50) e.downT = Math.max(0, e.downT - dt);
   e.parryT += dt;
   if (e.dead) { e.deadT = (e.deadT || 0) + dt; e.vel.multiplyScalar(0.9); e.pos.addScaledVector(e.vel, dt); e.ground(dt); return; }
   const dx = pl.pos.x - e.pos.x, dz = pl.pos.z - e.pos.z, d = Math.hypot(dx, dz), toP = Math.atan2(dx, dz);
   if (e.type === 'boss' && !e.phase2 && e.hp < e.hpMax * 0.45) { e.phase2 = true; e.T.speed *= 1.18; e.stagger = 0; e.emotion = 'colere'; ring(V(e.pos.x, e.pos.y + 1.2, e.pos.z), '#ffffff', 2.2); sparks(V(e.pos.x, e.pos.y + 1.2, e.pos.z), 40, '#e8e4da', 8); S.gong(); notify(e.name + ' change de stance !', 'gold'); }
-  if (!e.aggro && d < (e.type === 'akira' || e.type === 'sparring' || e.type === 'boss' ? 30 : 15) && G.mode === 'play') { e.aggro = true; e.actor.sheathe(false); S.draw(); G.emit('aggro', e); }
+  /* Lâcher prise : ni poursuite sans fin, ni acharnement contre un mur. Les
+     combats scénarisés (tag) et les duels gardent leur cible coûte que coûte. */
+  if (e._calm > 0) e._calm -= dt;
+  if (e.aggro && !e.tag && !e.busy() && G.mode === 'play') {
+    e._chk = (e._chk || 0) + dt;
+    if (e._chk > 2) {
+      /* Il pousse (vitesse réelle) mais n'avance pas : un mur le sépare de sa proie. */
+      const moved = e._px === undefined ? 99 : Math.hypot(e.pos.x - e._px, e.pos.z - e._pz);
+      e._px = e.pos.x; e._pz = e.pos.z; e._chk = 0;
+      if (d > 55 || (e.speed > 1 && moved < 0.5)) {
+        e.aggro = false; e.token = false; e.ai.tele = 0; e.ai.next = null; e.ai.t = rr(1, 2);
+        e._px = undefined; e._chk = 0; e._calm = 6;
+      }
+    }
+  }
+  if (!e.aggro && !(e._calm > 0) && d < (e.type === 'akira' || e.type === 'sparring' || e.type === 'boss' ? 30 : 15) && G.mode === 'play') { e.aggro = true; e.actor.sheathe(false); S.draw(); G.emit('aggro', e); }
   const tv = V();
   if (e.aggro && !e.busy() && e.stagger <= 0 && G.mode === 'play' && !pl.dead) {
     /* au plus deux assaillants à la fois */
@@ -460,7 +533,7 @@ function enemyUpdate(e, dt) {
       const mvp = MOVES[pl.action.move], u = pl.action.t / mvp.dur;
       if (u < mvp.act[0] && !a.reacted) { a.reacted = true; const r = R();
         if (r < e.T.block) { a.blockT = 0.7; e.parryT = r < e.T.block * 0.35 ? 0 : 9; }
-        else if (e.T.dodge && r < e.T.block + e.T.dodge) { e.dashT = 0.4; e.inv = 0.3; e.dashDir = V(-Math.sin(toP), 0, -Math.cos(toP)).applyAxisAngle(V(0, 1, 0), rr(-0.8, 0.8)); S.dash(); } }
+        else if (e.T.dodge && r < e.T.block + e.T.dodge) { e.dashT = 0.4; e.iframe = 0.3; e.dashDir = V(-Math.sin(toP), 0, -Math.cos(toP)).applyAxisAngle(V(0, 1, 0), rr(-0.8, 0.8)); S.dash(); } }
     }
     if (!pl.action) a.reacted = false;
     if (a.blockT > 0) { a.blockT -= dt; e.blockHeld = true; e.block = damp(e.block, 1, 20, dt); }
@@ -484,6 +557,7 @@ function enemyUpdate(e, dt) {
   if (e.T.combo && e.action && !e.action.queued) { const mv = MOVES[e.action.move]; if (mv.next && e.action.t > mv.dur * 0.4 && R() < 0.55 && MOVES[mv.next] && mv.next !== 'l4') e.action.queued = mv.next; }
   if (e.dashT > 0) tv.copy(e.dashDir).multiplyScalar(9);
   if (e.hurtT > 0 || e.downT > 0) tv.copy(e.vel).multiplyScalar(0.88);
+  if (e.slowT > 0) { e.slowT = Math.max(0, e.slowT - dt); tv.multiplyScalar(0.62); }
   e.vel.x = damp(e.vel.x, tv.x, e.action ? 30 : 9, dt); e.vel.z = damp(e.vel.z, tv.z, e.action ? 30 : 9, dt);
   moveBody(e, e.vel.x * dt, e.vel.z * dt);
   for (const o of G.enemies) if (o !== e && !o.dead) sep(e, o, 1.0);
@@ -504,6 +578,11 @@ function npcUpdate(n, dt, hour) {
   const away = !n.script && (def.night && (hour > 21.5 || hour < 5.5) || (def.rain && W.weather.rain > 0.6));
   n.away = away;
   if (n.script) { n.script(n, dt); }
+  else if (n.guide && !n.hold && !away) {
+    const g = n.guide, dx = g.x - n.pos.x, dz = g.z - n.pos.z, d = Math.hypot(dx, dz);
+    if (d < 1.6) { n.guide = null; if (G.followNpc === n) G.followNpc = null; notify(n.name + ' : « Nous y sommes. »'); }
+    else { n.speed = damp(n.speed, 2.7, 4, dt); n.yaw = dampAngle(n.yaw, Math.atan2(dx, dz), 6, dt); n.pos.x += Math.sin(n.yaw) * n.speed * dt; n.pos.z += Math.cos(n.yaw) * n.speed * dt; collide(n.pos, 0.3, n.pos.y); }
+  }
   else {
     if (!away && n.path && !n.hold) {
       const tgt = n.path[n.pi], dx = tgt[0] - n.pos.x, dz = tgt[1] - n.pos.z, d = Math.hypot(dx, dz);
@@ -514,14 +593,21 @@ function npcUpdate(n, dt, hour) {
   }
   if (!n.noGround) n.pos.y = groundAt(n.pos.x, n.pos.z, n.pos.y + 0.5).h;
   const dp = n.pos.distanceTo(pl.pos);
-  n.actor.root.visible = !n.hidden && !away && (dp < 95 || G.mode === 'cutscene' || G.mode === 'title');
-  if (G.mode === 'play' && dp > 95 && !n.script) { n.bubbleT -= dt; n.actor.root.position.copy(n.pos); return; }
+  n.actor.root.visible = !n.hidden && !away && (dp < 62 || G.mode === 'cutscene' || G.mode === 'title');
+  if (G.mode === 'play' && dp > 62 && !n.script) { n.bubbleT -= dt; n.actor.root.position.copy(n.pos); return; }
+  /* un habitant immobile ne reste pas figé : il salue, parle seul, balaie, respire */
+  if (!n.script && !n.duel && !n.hold) {
+    n.actT = (n.actT ?? rr(3, 9)) - dt;
+    if (n.actT <= 0) { n.actT = rr(8, 18); n.activity = ['talk', 'bow', 'sweep', null, null][Math.floor(R() * 5)]; }
+  }
   n.actor.lookAt = dp < 4.5 && n.actor.root.visible ? V(pl.pos.x, pl.pos.y + 1.5, pl.pos.z) : (n.lookTarget || null);
   if (dp < 3.2 && n.bubbleT <= 0 && def.barks && G.mode === 'play' && n.actor.root.visible) { n.bubbleT = rr(18, 30); G.emit('bubble', { n, text: def.barks[Math.floor(R() * def.barks.length)] }); }
   n.bubbleT -= dt;
   n.actor.root.position.copy(n.pos); n.actor.root.rotation.y = n.yaw;
   n.actor.lod(G.camera.position.distanceTo(n.pos));
-  if (dp < 60) n.actor.animate(dt, { speed: n.speed, stance: n.stance || 'free', special: n.speed < 0.1 ? (n.activity || def.activity) : null, action: n.action || null, ko: n.ko });
+  /* Tout habitant visible est animé : entre 42 et 62 m ils glissaient
+     figés, en plein milieu de leur foulée. */
+  if (dp < 62) n.actor.animate(dt, { speed: n.speed, stance: n.stance || 'free', special: n.speed < 0.1 ? (n.activity || def.activity) : null, action: n.action || null, ko: n.ko });
 }
 
 /* ============================ CAMÉRA ============================ */
@@ -550,7 +636,8 @@ function cameraUpdate(dt) {
   const gy = terrainH(c.pos.x, c.pos.z) + 0.4; if (c.pos.y < gy) c.pos.y = gy;
   if (c.shake > 0) { c.shake = Math.max(0, c.shake - dt * 1.6); const s = c.shake * c.shake * 0.4; c.pos.x += (R() - 0.5) * s; c.pos.y += (R() - 0.5) * s; c.pos.z += (R() - 0.5) * s; }
   cam.position.copy(c.pos); cam.lookAt(head.x, head.y - 0.1, head.z);
-  cam.fov = damp(cam.fov, G.ult ? 42 : (G.slow.t > 0 ? 54 : (pl.speed > 6.5 ? 66 : 60)), 5, dt); cam.updateProjectionMatrix();
+  const baseFov = G.settings.fov || 60;
+  cam.fov = damp(cam.fov, G.ult ? 42 : (G.slow.t > 0 ? baseFov - 6 : (pl.speed > 6.5 ? baseFov + 6 : baseFov)), 5, dt); cam.updateProjectionMatrix();
 }
 
 /* ============================ BOUCLE DU JEU ============================ */
@@ -582,13 +669,23 @@ export function gameUpdate(rdt) {
   pl.actor.lod(0);
   const hour = W.time;
   for (const n of G.npcs) npcUpdate(n, fdt, hour);
+  /* Les habitants ne se traversent plus : ils se contournent doucement. */
+  if (!G.npcSepT || performance.now() - G.npcSepT > 700) { G.npcSepT = performance.now();
+    for (let i = 0; i < G.npcs.length; i++) {
+      const a = G.npcs[i]; if (!a.actor.root.visible) continue;
+      for (let j = i + 1; j < G.npcs.length; j++) { const b = G.npcs[j]; if (!b.actor.root.visible) continue; if (Math.abs(a.pos.x - b.pos.x) > 2.4 || Math.abs(a.pos.z - b.pos.z) > 2.4) continue; sep(a, b, 0.62); }
+      for (const e of G.enemies) if (!e.dead && Math.abs(a.pos.x - e.pos.x) < 2.4 && Math.abs(a.pos.z - e.pos.z) < 2.4) sep(a, e, 0.75, true);
+    }
+  }
   for (const c of G.cats) c.update(fdt, (x, z) => groundAt(x, z).h, c.home);
   /* makiwara qui tremblent */
   for (const d of dummies()) { d.shake = Math.max(0, d.shake - rdt); if (d.mesh) d.mesh.rotation.z = Math.sin(d.shake * 40) * d.shake * 0.5; }
   cameraUpdate(rdt);
   const wind = V(W.wind * 3, 0, W.wind * 1.5);
-  pl.actor.cloth(rdt, wind); for (const e of G.enemies) if (e.actor.chains.length && e.pos.distanceTo(pl.pos) < 40) e.actor.cloth(rdt, wind);
-  for (const n of G.npcs) if (n.actor.chains.length && n.actor.root.visible) n.actor.cloth(rdt, wind);
+  pl.actor.cloth(rdt, wind, W.weather);
+  for (const e of G.enemies) if ((e.actor.chains.length || e.actor.clothU) && e.pos.distanceTo(pl.pos) < 40) e.actor.cloth(rdt, wind, W.weather);
+  for (const n of G.npcs) if (n.actor.root.visible && (n.actor.chains.length || n.actor.clothU) && n.pos.distanceTo(pl.pos) < 45) n.actor.cloth(rdt, wind, W.weather);
+  calmTick(fdt); postureTick(fdt); updateAllies(fdt);
   updateFx(rdt);
   /* portes du dojo */
   for (const d of W.doors) {

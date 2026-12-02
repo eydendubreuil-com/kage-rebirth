@@ -177,6 +177,40 @@ textarea{width:100%;height:70px;background:#0e0e10;color:var(--paper2);border:1p
 #ending .stats b{font-family:'Shippori Mincho B1',serif;font-size:26px;color:var(--paper);letter-spacing:.06em}
 #ending .back{pointer-events:auto;margin-top:26px}
 
+/* vitrine : la caméra tourne autour du personnage, les tenues se lisent en grand */
+.showrow{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
+.showrow button{padding:8px 12px;border:1px solid var(--line);border-radius:18px;font-size:12px;color:var(--paper2);transition:all .2s}
+.showrow button:hover{border-color:var(--paper2);color:var(--paper)}
+.showrow button.on{border-color:var(--gold);color:var(--paper);background:rgba(201,164,92,.12)}
+#showcase{z-index:12;pointer-events:auto}
+#showcase .note{position:absolute;left:4vw;top:5vh;font-size:11px;letter-spacing:.28em;color:var(--mute);text-transform:uppercase}
+#showcase .frame{position:absolute;left:0;right:0;bottom:0;padding:18px 4vw 22px;display:flex;align-items:flex-end;justify-content:space-between;gap:20px;background:linear-gradient(0deg,rgba(5,5,6,.88),rgba(5,5,6,0))}
+#showcase .who b{font-family:'Shippori Mincho B1',serif;font-size:26px;letter-spacing:.16em;display:block;font-weight:500}
+#showcase .who span{font-size:10px;letter-spacing:.34em;color:var(--gold);text-transform:uppercase}
+#showcase .acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;max-width:72vw}
+#showcase .acts button{padding:7px 11px;border:1px solid var(--line);border-radius:16px;font-size:11px;letter-spacing:.06em;color:var(--paper2);background:rgba(8,8,10,.45)}
+#showcase .acts button:hover{border-color:var(--paper2);color:var(--paper)}
+#showcase .acts button.on{border-color:var(--gold);color:#f3e2bd;background:rgba(201,164,92,.16)}
+
+/* écrans courts : le menu ne doit jamais recouvrir le titre */
+@media (max-height:780px){
+  #title .brand{top:4.5vh}
+  #title .kanji{font-size:clamp(44px,9.5vh,96px)}
+  #title .name{font-size:clamp(16px,3.4vh,28px);letter-spacing:.32em;margin-top:.6vh}
+  #title .sub{display:none}
+  #title .menu{bottom:4vh;gap:1px;max-height:56vh;overflow:auto;padding-right:10px}
+  .menu button{padding:3px 0 3px 26px;font-size:clamp(12px,2.2vh,16px);letter-spacing:.16em}
+  #title .foot{bottom:2.5vh;font-size:10px}
+}
+@media (max-height:540px){
+  #title .brand{position:static;padding:3.4vh 0 0 7vw}
+  #title .kanji{font-size:36px}
+  #title .name{font-size:13px;letter-spacing:.2em}
+  #title .menu{left:5vw;bottom:2.6vh;max-height:62vh}
+  .menu button{font-size:11px;padding:2px 0 2px 22px}
+  #title .foot{display:none}
+}
+
 /* pause */
 #pause{z-index:40;background:rgba(5,5,6,.82);backdrop-filter:blur(6px);pointer-events:auto;display:grid;grid-template-columns:260px 1fr;padding:7vh 6vw;gap:4vw}
 #pause .side h2{font-family:'Shippori Mincho B1',serif;font-size:40px;letter-spacing:.2em;margin-bottom:28px}
@@ -187,6 +221,14 @@ textarea{width:100%;height:70px;background:#0e0e10;color:var(--paper2);border:1p
 .q .qd{font-size:13px;color:var(--paper2);margin-top:6px;line-height:1.6}
 .q.done{opacity:.45}
 .q button{margin-top:8px;font-size:11px;letter-spacing:.14em;color:var(--gold)}
+/* galerie des souvenirs (memories.js) */
+.souv{display:grid;grid-template-columns:1fr 1fr;gap:0 26px}
+.souv .q{min-width:0}.souv .q .qt{font-size:15px}.souv .q .qd{font-size:12.5px}
+.q.souvlock{opacity:.5}
+.souvstats{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 6px}
+.souvstats span{flex:1 1 118px;padding:11px 13px;border:1px solid var(--line);border-radius:6px;font-size:10px;letter-spacing:.16em;color:var(--mute);text-transform:uppercase;line-height:1.5}
+.souvstats b{display:block;margin-bottom:4px;font-family:'Shippori Mincho B1',serif;font-size:23px;font-weight:500;letter-spacing:.04em;color:var(--paper);text-transform:none}
+@media (max-width:760px){.souv{grid-template-columns:1fr}}
 #bigmap{position:relative;width:min(70vh,100%);aspect-ratio:1;border-radius:6px;overflow:hidden;border:1px solid var(--line)}
 #bigmap canvas{width:100%;height:100%}
 .item,.skill{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:14px 0;border-bottom:1px solid var(--line)}
@@ -205,9 +247,55 @@ textarea{width:100%;height:70px;background:#0e0e10;color:var(--paper2);border:1p
 #lore h4{font-family:'Shippori Mincho B1',serif;font-size:26px;letter-spacing:.12em;margin-bottom:16px}
 #lore p{font-family:'Shippori Mincho B1',serif;font-size:17px;line-height:1.9}
 #lore .close{margin-top:22px;font-size:12px;letter-spacing:.2em;color:#6a5a48}
-#help{position:absolute;left:28px;bottom:120px;font-size:14px;line-height:1.7;color:#eee9df;background:rgba(8,8,10,.8);padding:12px 16px;border-radius:8px;transition:opacity .8s;box-shadow:inset 0 0 0 1px rgba(0,0,0,.8)}
+#help{position:absolute;left:28px;bottom:120px;max-width:min(470px,40vw);font-size:13.5px;line-height:1.6;color:#eee9df;background:rgba(8,8,10,.78);padding:11px 15px;border-radius:8px;transition:opacity .8s;box-shadow:inset 0 0 0 1px rgba(0,0,0,.8)}
 #help b{color:var(--paper)}
 @media (max-width:760px){#pause{grid-template-columns:1fr;padding:4vh 16px}#mini{width:120px;height:120px}#title .menu button{font-size:16px}#panel .box{padding:6vh 16px}}
+/* écrans étroits : la boussole, le titre de vallée, les barres, les techniques
+   et la carte se chevauchaient — chaque bloc reprend sa propre place. */
+@media (max-width:560px){
+  #compass{top:6px;height:28px;width:min(520px,86vw)}
+  #compass span{font-size:11px;top:4px}
+  #compass span.q{font-size:12px;top:1px}
+  #compass span.p{font-size:11px;top:16px}
+  #region{left:16px;top:38px;gap:8px}
+  #region b{font-size:24px}
+  #region span{font-size:12px;letter-spacing:.12em}
+  #region em{font-size:12px;padding-left:8px}
+  #obj{left:16px;top:78px;max-width:calc(100vw - 32px)}
+  #obj .qs{font-size:13px;line-height:1.45}
+  #bars{left:14px;bottom:14px;width:min(200px,46vw)}
+  #bars .lv{font-size:12px;letter-spacing:.05em;white-space:nowrap}
+  #bars .brow{margin-top:5px;gap:5px}
+  #bars .hi{width:12px;height:12px;flex:0 0 12px}
+  #tech{left:14px;bottom:84px;transform:none;gap:6px}
+  .tk{width:58px;font-size:10px;letter-spacing:0}
+  .tk b{width:34px;height:34px;font-size:16px;margin-bottom:2px}
+  #mini{width:118px;height:118px;right:12px;bottom:12px}
+  #clock{right:12px;bottom:136px;width:118px;font-size:12px}
+  #help{left:12px;right:12px;bottom:150px;font-size:12px;line-height:1.6;padding:10px 12px}
+  #prompt{bottom:170px;font-size:12px}
+}
+/* scène jouable des cinématiques (cinematic-stage.js) */
+#cine3d{z-index:26;opacity:0;visibility:hidden;transition:opacity .5s,visibility 0s .5s}
+#cine3d.on{opacity:1;visibility:visible;transition:opacity .5s}
+#cine3d .cine-bars{position:absolute;inset:0}
+#cine3d .cine-bars i{position:absolute;left:0;right:0;height:10vh;background:#000;transition:transform .55s ease}
+#cine3d .cine-bars i:first-child{top:0;transform:translateY(-100%)}
+#cine3d .cine-bars i:last-child{bottom:0;transform:translateY(100%)}
+#cine3d .cine-bars.on i:first-child{transform:translateY(0)}
+#cine3d .cine-bars.on i:last-child{transform:translateY(0)}
+#cine3d .cine-sub{position:absolute;left:50%;bottom:15vh;transform:translateX(-50%) translateY(6px);max-width:min(880px,84vw);text-align:center;font-size:clamp(14px,1.55vw,21px);line-height:1.5;opacity:0;transition:opacity .28s,transform .28s;text-shadow:0 2px 14px #000,0 0 30px rgba(0,0,0,.9)}
+#cine3d .cine-sub.on{opacity:1;transform:translateX(-50%) translateY(0)}
+#cine3d .cine-sub::before{content:attr(data-who);display:block;font-size:.62em;letter-spacing:.18em;color:var(--gold);opacity:.9;margin-bottom:.35em}
+#cine3d .cine-sub:not([data-who])::before{display:none}
+#cine3d .cine-fade,#cine3d .cine-flash{position:absolute;inset:0;pointer-events:none}
+#cine3d .cine-fade{background:#000;opacity:1}
+#cine3d .cine-flash{background:#fff;opacity:0;mix-blend-mode:screen}
+#cine3d .cine-skip{position:absolute;top:1.6vh;right:18px;pointer-events:auto;font:inherit;font-size:10.5px;letter-spacing:.16em;color:rgba(242,237,228,.75);background:rgba(0,0,0,.35);border:1px solid rgba(242,237,228,.22);padding:7px 13px 7px 15px;border-radius:2px;cursor:pointer}
+#cine3d .cine-skip span{opacity:.45;margin-left:8px;font-size:9.5px}
+#cine3d .cine-skip:hover{color:#fff;border-color:var(--gold)}
+#cine3d .cine-title{position:absolute;left:50%;bottom:22vh;transform:translateX(-50%);text-align:center;letter-spacing:.26em;font-size:clamp(13px,1.4vw,19px);opacity:0;transition:opacity .7s;color:var(--gold);white-space:nowrap;text-shadow:0 0 24px #000}
+#cine3d .cine-title.on{opacity:1}
 </style>
 <script>
 (function(){var shown=0;function show(m){if(shown++>2)return;var l=document.getElementById('loadt');if(l){l.style.color='#ff9d8a';l.style.maxWidth='80%';l.style.margin='0 auto';l.textContent='Erreur de chargement : '+m;}}
@@ -266,16 +354,18 @@ window.addEventListener('unhandledrejection',function(e){show((e.reason&&e.reaso
   <div id="toasts"></div>
 </div>
 
+<div id="showcase" class="layer hide"><div class="note">Échap · retour au menu</div><div class="frame"><div class="who"><span>Combattant</span><b id="scname">Sora</b></div><div class="acts"><button data-show="orbit">Ensemble</button><button data-show="face">Visage</button><button data-show="outfit">Tenue</button><button data-show="talk">Dialogue</button><button data-show="bow">Salut</button><button data-show="attack">Coup de pied</button><button data-show="sit">Assis</button><button data-show="exit">Quitter</button></div></div></div>
+<div id="cine3d" class="layer"></div>
 <div id="cine" class="layer"><div class="lb t"></div><div class="lb b"></div><div id="subs"></div><div id="card"><div class="a" id="carda"></div><div class="b" id="cardb"></div></div><div id="skip" class="hide">ENTRÉE · PASSER</div></div>
 <div id="dialog" class="layer hide"><div class="dbox" id="dbox"><div class="who" id="dwho"></div><div class="txt" id="dtxt"></div><div class="ch" id="dch"></div><form id="dfree" class="dfree hide"><input id="dinput" type="text" maxlength="180" autocomplete="off" placeholder="Écris ce que tu veux dire…"><button type="submit">Envoyer</button></form><div class="more" id="dmore">E · ESPACE · CLIC</div></div></div>
 <div id="pause" class="layer hide"><div class="side"><h2>休</h2><div class="menu" id="pmenu">
-  <button data-p="resume">Reprendre</button><button data-p="journal">Journal</button><button data-p="map">Carte</button><button data-p="inv">Inventaire</button><button data-p="skills">Compétences</button><button data-p="look">Personnage</button><button data-p="settings">Paramètres</button><button data-p="save">Sauvegarder</button><button data-p="quit">Menu principal</button>
+  <button data-p="resume">Reprendre</button><button data-p="journal">Journal</button><button data-p="map">Carte</button><button data-p="inv">Inventaire</button><button data-p="skills">Compétences</button><button data-p="postures">Postures</button><button data-p="forge">Forge</button><button data-p="maison">Maison</button><button data-p="duels">Duels</button><button data-p="defis">Défis</button><button data-p="album">Album</button><button data-p="lettres">Lettres</button><button data-p="souvenirs">Souvenirs</button><button data-p="look">Personnage</button><button data-p="settings">Paramètres</button><button data-p="save">Sauvegarder</button><button data-p="quit">Menu principal</button>
 </div></div><div class="content" id="pcontent"></div></div>
 <div id="lore" class="layer hide"><div class="sheet"><h4 id="loreh"></h4><p id="lorep"></p><div class="close">E · ÉCHAP · CLIC POUR FERMER</div></div></div>
 <div id="uw"></div>
 <div id="ending" class="layer hide"><div class="endbox"><div class="kanji mincho">終</div><div class="sub">KAGE TRIAL · TERMINÉ</div><h2>Les dix dojos sont réunis</h2><p id="ends"></p><div class="stats" id="endst"></div><button id="endbtn" class="back">Revenir au menu</button></div></div>
 <div id="fade" class="layer"><div class="t" id="fadet"></div><div class="s" id="fades"></div></div>
 
-<script type="module" src="main.js?v=20261132"></script>
+<script type="module" src="main.js?v=20261221"></script>
 </body>
 </html>
